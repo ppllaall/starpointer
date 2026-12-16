@@ -7,7 +7,7 @@ const compass = az => COMPASS[Math.floor((Astro.norm360(az) + 22.5) / 45) % 8];
 
 // ---------- 설정 ----------
 const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 10, a: 52, on: true }], mount: 'top', mirror: false,
-  red: true, cons: true, labels: true, mag: 5.5, sound: true, vol: 0.7, voice: 'car', manual: false, lat: 37.5665, lon: 126.978 };
+  red: true, cons: true, labels: true, mag: 5.5, sound: true, vol: 0.7, voice: 'vess', manual: false, lat: 37.5665, lon: 126.978 };
 let S = { ...DEF };
 try { const raw = localStorage.getItem('sp.settings.v1'); if (raw) S = { ...DEF, ...JSON.parse(raw) }; } catch (e) {}
 const save = () => { try { localStorage.setItem('sp.settings.v1', JSON.stringify(S)); } catch (e) {} };
@@ -128,8 +128,8 @@ async function keepAwake() { try { if (navigator.wakeLock && document.visibility
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
 // ---------- 소리: 실제 악기처럼 때리는 소리(배음 + 타격 잡음 + 약한 방 울림) ----------
-const VOICES = [['car', '주차 경고음풍 (뚜뚜뚜, 현대차 스타일 흉내)'], ['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
-const VOICE_F = { car: 830, marimba: 440, wood: 820, bell: 660, custom: 1 };
+const VOICES = [['vess', '하이브리드 후진 외부음풍 (우웅 우웅, 흉내)'], ['car', '주차 경고음풍 (뚜뚜뚜, 흉내)'], ['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
+const VOICE_F = { vess: 500, car: 830, marimba: 440, wood: 820, bell: 660, custom: 1 };
 // 사용자 소리 파일: IndexedDB에 원본 저장, 재생용 AudioBuffer는 메모리에
 let customRaw = null, customBuf = null;
 function idb(mode, fn) {
@@ -192,6 +192,22 @@ function noiseHit(a, dest, t0, freq, q, peak, dur) {
 // len: 울림 길이 배율(빠르게 반복할 때 짧게), vel: 세기
 function strike(a, dest, kind, f, t0, len = 1, vel = 1) {
   if (kind === 'custom') { if (playSample(a, dest, t0, len, vel, f)) return; kind = 'marimba'; f = VOICE_F.marimba; }
+  if (kind === 'vess') {   // 차 밖 보행자 경고음 흉내: 살짝 어긋난 화음 + 바람 같은 잡음이 부풀었다 사라지는 '우웅'
+    const dur = 0.12 + 0.3 * Math.min(1, len), atk = Math.min(0.06, dur * 0.3);
+    const g = a.createGain(), lp = a.createBiquadFilter(), trem = a.createOscillator(), tg = a.createGain();
+    lp.type = 'lowpass'; lp.frequency.setValueAtTime(900, t0); lp.frequency.linearRampToValueAtTime(2200, t0 + atk); lp.frequency.linearRampToValueAtTime(1100, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.5 * vel, t0 + atk);
+    g.gain.setValueAtTime(0.5 * vel, t0 + dur * 0.55); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    trem.frequency.value = 28; tg.gain.value = 0.08; trem.connect(tg); tg.connect(g.gain);
+    [[1, 0.5, 'sawtooth'], [1.004, 0.35, 'sawtooth'], [1.5, 0.22, 'triangle'], [2, 0.12, 'sine']].forEach(([m, v, type]) => {
+      const o = a.createOscillator(), og = a.createGain(); o.type = type;
+      o.frequency.setValueAtTime(f * m * 0.97, t0); o.frequency.linearRampToValueAtTime(f * m, t0 + atk);
+      og.gain.value = v * 1.0; o.connect(og); og.connect(lp); o.start(t0); o.stop(t0 + dur + 0.05);
+    });
+    noiseHit(a, lp, t0, 1400, 0.8, 0.08 * vel, dur);
+    lp.connect(g); g.connect(dest); trem.start(t0); trem.stop(t0 + dur + 0.05);
+    return;
+  }
   if (kind === 'car') {   // 차 실내 주차 경고음 흉내: 부드럽게 켜지고 잠깐 유지 후 꺼지는 둥근 삼각파
     const o = a.createOscillator(), o2 = a.createOscillator(), g = a.createGain(), g2 = a.createGain(), lp = a.createBiquadFilter();
     const hold = 0.05 + 0.05 * Math.min(1, len), rel = 0.06;
@@ -223,7 +239,7 @@ function audio() {
     return actx;
   } catch (e) { return null; }
 }
-const voice = () => VOICE_F[S.voice] ? S.voice : 'car';
+const voice = () => VOICE_F[S.voice] ? S.voice : 'vess';
 const pip = (iv = 1000) => { if (!S.sound || !audio()) return;
   strike(actx, master, voice(), VOICE_F[voice()], actx.currentTime, Math.max(0.3, Math.min(1, iv / 600)), iv < 300 ? 0.8 : 1); };
 function chimeAt(a, dest, kind, t) {
