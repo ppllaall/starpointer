@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>별길잡이</title>
+<meta name="claude:search" content="망원경 경통에 붙인 아이폰으로 지금 가리키는 하늘을 보여주는 Push-To 하늘 지도 웹앱. 목표 천체를 고르면 돌릴 방향과 각도를 안내하고, 밝은 별로 싱크해서 오차를 보정한다. 적색 야간 모드의 검은 별지도 화면.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="별길잡이">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<style>
+:root{--bg:#060a14;--ink:#e9eefb;--sub:#9aa7c2;--dim:#4a5674;--acc:#7cc4ff;--tgt:#ffd34d;--good:#6ff29a;--panel:rgba(14,20,36,.88);--line:rgba(124,196,255,.25);--warn:#ff5a4a}
+body.red{--bg:#000;--ink:#ff4433;--sub:#b3261c;--dim:#5a110c;--acc:#ff6a4a;--tgt:#ff8a66;--good:#ff9a85;--panel:rgba(26,0,0,.88);--line:rgba(255,68,51,.28);--warn:#ff4433}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body class="red">
+
+<style>
+#sky{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;pointer-events:none;padding:calc(env(safe-area-inset-top) + 8px) 10px calc(env(safe-area-inset-bottom) + 8px)}
+#ui>*{pointer-events:auto}
+.panel{background:var(--panel);border-radius:14px;padding:10px 12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#hud .l1{display:flex;justify-content:space-between;gap:8px;font-weight:650;font-size:16px}
+#hud .l2{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--sub);margin-top:2px}
+#hud .note{font-size:13px;color:var(--sub);margin-top:4px}
+#hud .note:empty{display:none}
+#bottom{display:flex;flex-direction:column;gap:8px}
+#guide[hidden]{display:none}
+#guide .t{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#guide .name{font-weight:750;font-size:18px;color:var(--tgt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#guide .dir{display:flex;gap:20px;font-size:26px;font-weight:800;margin:4px 0}
+#guide .dir span{white-space:nowrap}
+#guide .st{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}
+#guide .zone.ok{color:var(--good);font-weight:700}
+.chip{border:1px solid var(--line);border-radius:999px;padding:8px 14px;min-height:40px;font-size:14px;font-weight:600}
+.x{width:40px;height:40px;border-radius:50%;font-size:22px;line-height:1;color:var(--sub)}
+#bar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:4px}
+#bar button{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:52px;justify-content:center;font-size:11px;color:var(--ink)}
+#bar svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+</style>
+<canvas id="sky"></canvas>
+<div id="ui">
+  <div id="hud" class="panel">
+    <div class="l1 num"><span id="pos">고도 –° · 방위 –°</span><span id="fovt">시야 40°</span></div>
+    <div class="l2"><span id="near"></span><span id="syncst">싱크 안 됨</span></div>
+    <div class="note" id="note"></div>
+  </div>
+  <div id="bottom">
+    <div id="guide" class="panel" hidden>
+      <div class="t"><span class="name" id="gname"></span><button class="x" id="gclose" aria-label="목표 해제">×</button></div>
+      <div class="dir num" id="gdir"></div>
+      <div class="st"><span class="zone" id="gzone"></span><button class="chip" id="gsync" hidden>이 천체로 싱크</button></div>
+    </div>
+    <nav id="bar" class="panel">
+      <button id="bSearch"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>찾기</button>
+      <button id="bSync"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/></svg>싱크</button>
+      <button id="bIn"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 10.5h6M10.5 7.5v6"/></svg>확대</button>
+      <button id="bOut"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 10.5h6"/></svg>축소</button>
+      <button id="bFind"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="1.5"/></svg>찾기 시야</button>
+      <button id="bSet"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>설정</button>
+    </nav>
+  </div>
+</div>
+
+<style>
+.sheet{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;z-index:20;padding-top:env(safe-area-inset-top)}
+.sheet[hidden]{display:none}
+.sh{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+.sh h2{margin:0;font-size:19px}
+.sh button{min-height:44px;padding:0 6px;color:var(--acc);font-weight:650}
+.sb{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 14px calc(env(safe-area-inset-bottom) + 20px)}
+.sb input[type=search],.sb input[type=number]{width:100%;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);-webkit-user-select:text;user-select:text}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;padding:11px 2px;border-bottom:1px solid var(--line);min-height:52px}
+.row b{display:block;font-size:16px}
+.row small{display:block;font-size:13px;color:var(--sub)}
+.row .r{text-align:right;flex:none;font-size:13px}
+.row .r .dim{color:var(--sub)}
+.sb h3{font-size:14px;color:var(--sub);margin:18px 0 6px;font-weight:650}
+.sb p{margin:6px 0;font-size:15px}
+.set{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);min-height:50px}
+.set input[type=number]{width:110px;text-align:right}
+.set input[type=checkbox]{width:24px;height:24px;accent-color:var(--acc)}
+.set input[type=range]{width:55%;accent-color:var(--acc)}
+.ep{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.ep label{font-size:12px;color:var(--sub)}
+.ep input[type=number]{width:100%;padding:8px}
+.ep .info{grid-column:1/-1;font-size:13px;color:var(--sub)}
+.btn{display:inline-block;margin-top:10px;padding:11px 16px;border-radius:12px;border:1px solid var(--line);min-height:44px;font-weight:650}
+.btn.danger{color:var(--warn)}
+</style>
+<section class="sheet" id="shSearch" hidden>
+  <div class="sh"><h2 id="sTitle">지금 볼 만한 천체</h2><button data-close>닫기</button></div>
+  <div class="sb">
+    <input type="search" id="q" placeholder="이름, M번호, 별자리 (예: 베가, M42, 목성)" autocomplete="off">
+    <div class="chips" id="chips"></div>
+    <div id="results"></div>
+  </div>
+</section>
+<section class="sheet" id="shSync" hidden>
+  <div class="sh"><h2>싱크 (정렬)</h2><button data-close>닫기</button></div>
+  <div class="sb">
+    <p>1. 아래에서 아는 밝은 별을 고르고<br>2. 저배율 아이피스로 그 별을 시야 정중앙에 맞춘 뒤<br>3. 확인을 누르세요.</p>
+    <p style="color:var(--sub);font-size:14px">서로 멀리 떨어진 별(90° 이상)로 2~3번 하면 가장 정확해요. 어댑터(아무 각도) 모드는 최소 2번이 필요해요.</p>
+    <div id="syncInfo"></div>
+    <h3>지금 보이는 밝은 별 (가까운 순)</h3>
+    <div id="syncList"></div>
+  </div>
+</section>
+<section class="sheet" id="shSet" hidden>
+  <div class="sh"><h2>설정</h2><button data-close>완료</button></div>
+  <div class="sb" id="setBody"></div>
+</section>
+
+<style>
+.modal{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.7);display:flex;align-items:flex-end;justify-content:center;padding:16px 12px calc(env(safe-area-inset-bottom) + 16px)}
+.modal[hidden]{display:none}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;width:100%;max-width:520px}
+.modal h4{margin:0 0 6px;font-size:18px}
+.modal p{margin:0 0 14px;color:var(--sub);font-size:15px}
+.modal .acts{display:flex;flex-direction:column;gap:8px}
+.modal .acts button{min-height:48px;border-radius:12px;border:1px solid var(--line);font-weight:700}
+.modal .acts .main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#sun{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.94);color:#ff4a3a;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:30px;gap:14px}
+#sun[hidden]{display:none}
+#sun h4{margin:0;font-size:24px}
+#sun button{border:1px solid #ff4a3a;border-radius:12px;padding:12px 16px;min-height:48px;margin-top:8px}
+#start{position:fixed;inset:0;z-index:60;background:var(--bg);display:flex;flex-direction:column;justify-content:center;padding:28px 24px calc(env(safe-area-inset-bottom) + 28px);gap:14px}
+#start[hidden]{display:none}
+#start h1{margin:0;font-size:44px;line-height:1.05}
+#start p{margin:0;color:var(--sub);font-size:16px;max-width:34em}
+#start .go{background:var(--ink);color:var(--bg);border-radius:14px;min-height:54px;font-size:18px;font-weight:800;margin-top:10px}
+#start .alt{border:1px solid var(--line);border-radius:14px;min-height:48px;font-weight:650}
+#start .tip{font-size:14px}
+#start svg{width:120px;height:120px}
+</style>
+<div class="modal" id="modal" hidden><div class="box"><h4 id="mT"></h4><p id="mP"></p><div class="acts"><button class="main" id="mOk"></button><button id="mNo">취소</button></div></div></div>
+<div id="sun" hidden>
+  <h4>태양 근처를 향하고 있어요</h4>
+  <div>필터 없이 태양을 보면 즉시 실명할 수 있습니다.<br>아이피스와 파인더에서 눈을 떼고 경통을 돌리세요.</div>
+  <button id="sunOk">전용 태양 필터를 장착했어요</button>
+</div>
+<div id="start">
+  <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52" fill="none" stroke="currentColor" stroke-width="2" opacity=".5"/><circle cx="60" cy="60" r="22" fill="none" stroke="currentColor" stroke-width="2"/><path d="M60 4v22M60 94v22M4 60h22M94 60h22" stroke="currentColor" stroke-width="2"/><path d="M60 50l3 7 7 .6-5.4 4.6 1.7 7L60 65.5 53.7 69.2l1.7-7L50 57.6l7-.6z" fill="currentColor"/></svg>
+  <h1>별길잡이</h1>
+  <p>폰 윗변(노치 쪽)이 경통이 보는 방향을 향하게 단단히 고정하고 시작을 누르세요. 화면 중앙이 경통이 보는 곳이에요. 아는 별로 싱크하면 더 정확해져요.</p>
+  <button class="go" id="goSensor">센서로 시작</button>
+  <button class="alt" id="goManual">센서 없이 둘러보기</button>
+  <p class="tip" id="startNote">Safari 공유 버튼 → ‘홈 화면에 추가’를 하면 앱처럼 열리고, 한 번 연 뒤에는 인터넷 없이도 쓸 수 있어요.</p>
+</div>
+
+<script>/*DATA*/</script>
+<script>/*ASTRO*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
