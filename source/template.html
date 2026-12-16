@@ -39,13 +39,19 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 #guide[hidden]{display:none}
 #guide .t{display:flex;justify-content:space-between;align-items:center;gap:8px}
 #guide .name{font-weight:750;font-size:18px;color:var(--tgt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#guide .dir{display:flex;gap:20px;font-size:26px;font-weight:800;margin:4px 0}
+#guide .dir{font-size:22px;font-weight:800;margin:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #guide .dir span{white-space:nowrap}
 #guide .st{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}
 #guide .zone.ok{color:var(--good);font-weight:700}
 .chip{border:1px solid var(--line);border-radius:999px;padding:8px 14px;min-height:40px;font-size:14px;font-weight:600}
 .x{width:40px;height:40px;border-radius:50%;font-size:22px;line-height:1;color:var(--sub)}
-#bar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:4px}
+#bar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:4px}
+.gtip{font-size:13px;color:var(--sub);margin-top:4px}
+.gtip:empty{display:none}
+.tourbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}
+.tourbar[hidden]{display:none}
+.tourbar .main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.badge{font-size:11px;border:1px solid var(--sub);border-radius:6px;padding:0 5px;color:var(--sub);font-weight:600}
 #bar button{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:52px;justify-content:center;font-size:11px;color:var(--ink)}
 #bar svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 </style>
@@ -61,13 +67,16 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
       <div class="t"><span class="name" id="gname"></span><button class="x" id="gclose" aria-label="목표 해제">×</button></div>
       <div class="dir num" id="gdir"></div>
       <div class="st"><span class="zone" id="gzone"></span><button class="chip" id="gsync" hidden>이 천체로 싱크</button></div>
+      <div class="gtip" id="gtip"></div>
+      <div class="tourbar" id="tbar" hidden><button class="chip" id="tPrev">◀ 이전</button><span id="tPos" class="num"></span><button class="chip main" id="tNext">봤어요 ✓ 다음 ▶</button></div>
     </div>
     <nav id="bar" class="panel">
       <button id="bSearch"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>찾기</button>
       <button id="bSync"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/></svg>싱크</button>
       <button id="bIn"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 10.5h6M10.5 7.5v6"/></svg>확대</button>
       <button id="bOut"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 10.5h6"/></svg>축소</button>
-      <button id="bFind"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="1.5"/></svg>찾기 시야</button>
+      <button id="bTour"><svg viewBox="0 0 24 24"><path d="M4 18c3-6 6-1 9-7s4-5 7-7"/><circle cx="4" cy="18" r="1.6"/><circle cx="13" cy="11" r="1.6"/><circle cx="20" cy="4" r="1.6"/></svg>투어</button>
+      <button id="bFind"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="1.5"/></svg>저배율</button>
       <button id="bSet"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>설정</button>
     </nav>
   </div>
@@ -118,6 +127,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
     <h3>지금 보이는 밝은 별 (가까운 순)</h3>
     <div id="syncList"></div>
   </div>
+</section>
+<section class="sheet" id="shTour" hidden>
+  <div class="sh"><h2>오늘 밤 투어</h2><button data-close>닫기</button></div>
+  <div class="sb"><div id="tourHead"></div><h3>90mm로 볼 만한 대상</h3><div id="tourList"></div></div>
 </section>
 <section class="sheet" id="shSet" hidden>
   <div class="sh"><h2>설정</h2><button data-close>완료</button></div>

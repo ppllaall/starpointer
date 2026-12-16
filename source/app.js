@@ -6,8 +6,8 @@ const COMPASS = ['북', '북동', '동', '남동', '남', '남서', '서', '북�
 const compass = az => COMPASS[Math.floor((Astro.norm360(az) + 22.5) / 45) % 8];
 
 // ---------- 설정 ----------
-const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 10, a: 52, on: true }], mount: 'top', mirror: true,
-  red: true, cons: true, labels: true, mag: 5.5, sound: true, manual: false, lat: 37.5665, lon: 126.978 };
+const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 10, a: 52, on: true }], mount: 'top', mirror: false,
+  red: true, cons: true, labels: true, mag: 5.5, sound: true, vol: 0.7, manual: false, lat: 37.5665, lon: 126.978 };
 let S = { ...DEF };
 try { const raw = localStorage.getItem('sp.settings.v1'); if (raw) S = { ...DEF, ...JSON.parse(raw) }; } catch (e) {}
 const save = () => { try { localStorage.setItem('sp.settings.v1', JSON.stringify(S)); } catch (e) {} };
@@ -26,7 +26,7 @@ DATA.stars.forEach((a, i) => {
     detail: (a[7] ? a[7] + ' · ' : '') + fmt(a[2]) + '등급' });
 });
 const DSOS = DATA.dsos.map(d => ({ id: d[0], j: Astro.vecRaDec(d[5], d[6]), e: [0, 0, 1] }));
-DATA.dsos.forEach((d, i) => OBJS.push({ id: d[0], kind: 'dso', dso: i, ko: d[0] + ' ' + (d[3] || d[4]), en: d[2] || '', mag: d[7],
+DATA.dsos.forEach((d, i) => OBJS.push({ id: d[0], kind: 'dso', dso: i, ko: /^M\d/.test(d[0]) ? d[0] + ' ' + (d[3] || d[4]) : d[3], en: d[2] || '', mag: d[7],
   detail: d[4] + (d[1] ? ' · ' + d[1] : '') + ' · ' + fmt(d[7]) + '등급' + (d[8] ? ' · ' + d[8] + '′' : '') }));
 const CONS = DATA.cons.map(c => ({ id: c[0], ko: c[2], j: Astro.vecRaDec(c[3], c[4]), e: [0, 0, 1],
   segs: c[5].map(seg => seg.map(p => ({ j: Astro.vecRaDec(p[0], p[1]), e: [0, 0, 1] }))) }));
@@ -36,7 +36,8 @@ const BYID = Object.fromEntries(OBJS.map(o => [o.id, o]));
 // ---------- 상태 ----------
 const st = { lat: S.lat, lon: S.lon, locSrc: '기본값(서울)', gps: null, J2E: null, H: null, bodies: {}, bodyT: 0,
   sensorOn: false, lastEvt: 0, compass: false, absolute: false, offset: null, R: null, syncs: [], sol: null,
-  tube: [0, 1, 0], smooth: null, manual: { alt: 35, az: 180 }, fov: 40, target: null, sunOK: false, zone: 0 };
+  tube: [0, 1, 0], smooth: null, manual: { alt: 35, az: 180 }, fov: 40, target: null, sunOK: false, zone: 0,
+  chimed: false, lastPip: 0, tour: null, tourOn: false };
 st.sol = { b: 0, t: tDefault(), rms: null };
 
 function objENU(o) {
@@ -126,18 +127,47 @@ let wake = null;
 async function keepAwake() { try { if (navigator.wakeLock && document.visibilityState === 'visible') wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
-// ---------- 소리 ----------
-let actx = null;
-function beep(freq, dur = 0.12) {
-  if (!S.sound) return;
+// ---------- 소리 (전기차 후진음 같은 부드러운 띠띠띠 → 시야에 들어오면 띠링) ----------
+let actx = null, master = null;
+function audio() {
   try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    const o = actx.createOscillator(), g = actx.createGain();
-    o.frequency.value = freq; g.gain.setValueAtTime(0.0001, actx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.25, actx.currentTime + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
-    o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + dur + 0.02);
-  } catch (e) {}
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200;
+      master = actx.createGain(); master.connect(lp); lp.connect(actx.destination);
+    }
+    master.gain.value = S.vol;
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  } catch (e) { return null; }
+}
+function tone(freq, t0, dur, peak) {
+  const a = actx, o = a.createOscillator(), o2 = a.createOscillator(), g = a.createGain(), g2 = a.createGain();
+  o.type = 'sine'; o.frequency.value = freq; o2.type = 'sine'; o2.frequency.value = freq * 2; g2.gain.value = 0.15;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(peak, t0 + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g); o2.connect(g2); g2.connect(g); g.connect(master);
+  o.start(t0); o2.start(t0); o.stop(t0 + dur + 0.05); o2.stop(t0 + dur + 0.05);
+}
+const pip = () => { if (!S.sound || !audio()) return; tone(1046.5, actx.currentTime, 0.13, 0.55); };          // 띠
+const chime = () => { if (!S.sound || !audio()) return; const t = actx.currentTime;                              // 띠링
+  tone(1318.5, t, 0.45, 0.5); tone(1975.5, t + 0.14, 1.1, 0.45); };
+const BEEP_START = 20;   // 이 각도 안으로 들어오면 띠띠 시작
+function proximitySound(sep, half, alt) {
+  if (!S.sound || alt <= 0) return;
+  const now = performance.now();
+  if (sep <= half) { if (!st.chimed) { chime(); st.chimed = true; } return; }
+  if (sep > half * 1.4) st.chimed = false;
+  if (st.chimed || sep >= BEEP_START) return;
+  const t = Math.max(0, Math.min(1, (sep - half) / (BEEP_START - half)));
+  const interval = 110 + t * t * 950;          // 가까울수록 빨라짐: 약 1초 → 0.11초 간격
+  if (now - st.lastPip > interval) { pip(); st.lastPip = now; }
+}
+function previewSound() {
+  if (!audio()) return;
+  const t = actx.currentTime; [0, 0.7, 1.2, 1.55, 1.8, 2.0, 2.16, 2.3].forEach(d => tone(1046.5, t + d, 0.13, 0.55));
+  setTimeout(chime, 2600);
 }
 
 // ---------- 싱크 ----------
@@ -242,7 +272,7 @@ function draw() {
   if (st.fov <= 100) {
     ctx.strokeStyle = P.acc; ctx.fillStyle = P.acc; ctx.lineWidth = 1; ctx.font = '11px -apple-system,sans-serif';
     for (const d of DSOS) { const q = pr.p(d.e); if (!onScr(q)) continue;
-      ctx.beginPath(); ctx.ellipse(q[0], q[1], 5, 4, 0, 0, 7); ctx.stroke(); if (S.labels) ctx.fillText(d.id, q[0] + 7, q[1]); }
+      ctx.beginPath(); ctx.ellipse(q[0], q[1], 5, 4, 0, 0, 7); ctx.stroke(); if (S.labels) ctx.fillText(/^M\d/.test(d.id) ? d.id : (d.id === 'NGC869' ? '이중성단' : '옷걸이'), q[0] + 7, q[1]); }
   }
   // 태양계
   ctx.font = '600 13px -apple-system,sans-serif';
@@ -314,7 +344,7 @@ function updateHUD() {
     g.hidden = false;
     const th = Astro.altAz(tv), dAz = Astro.wrap180(th.az - h.az), dAlt = th.alt - h.alt, sep = V.angle(C, tv), half = widestFov() / 2;
     const zone = sep <= half * 0.3 ? 4 : sep <= half ? 3 : sep <= 5 ? 2 : 1;
-    if (zone > st.zone && st.zone > 0) beep([0, 0, 440, 660, 880][zone]);
+    proximitySound(sep, half, th.alt);
     st.zone = zone;
     setText($('#gname'), dispName(st.target));
     const dir = $('#gdir'), zEl = $('#gzone');
@@ -326,6 +356,10 @@ function updateHUD() {
       zEl.className = 'zone' + (zone >= 3 ? ' ok' : '');
     }
     $('#gsync').hidden = !(sep < 5 && th.alt > 0 && usingSensor());
+    const tb = $('#tbar'); tb.hidden = !st.tourOn;
+    const tip = TIP[st.target.id];
+    setText($('#gtip'), tip ? `${tip[1]} · 추천 ${tip[2]}` : '');
+    if (st.tourOn) setText($('#tPos'), `투어 ${st.tour.i + 1}/${st.tour.list.length}`);
   }
   // 태양 경고
   const sun = st.bodies.sun ? st.bodies.sun.e : null;
@@ -345,10 +379,11 @@ function ask(title, body, ok, onOk) {
 function setTarget(o) {
   if (o.kind === 'body' && o.body === 'sun' && !st.sunOK) {
     ask('태양을 목표로 설정', '대물렌즈 앞에 전용 태양 필터를 단단히 장착하지 않으면 한순간에 실명할 수 있어요. 파인더도 반드시 가리세요.',
-      '태양 필터를 장착했어요', () => { st.sunOK = true; st.target = o; st.zone = 0; });
+      '태양 필터를 장착했어요', () => { st.sunOK = true; st.target = o; st.zone = 0; st.chimed = false; });
     return;
   }
-  st.target = o; st.zone = 0;
+  st.target = o; st.zone = 0; st.chimed = false; st.lastPip = 0;
+  if (!st.tour || st.tour.list[st.tour.i] !== o.id) st.tourOn = false;
 }
 
 // ---------- 시트: 찾기 ----------
@@ -418,14 +453,17 @@ function renderSet() {
     <div class="set"><label><input type="radio" name="mount" value="top" ${S.mount === 'top' ? 'checked' : ''}> 폰 윗변 = 경통이 보는 방향 (기본)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="back" ${S.mount === 'back' ? 'checked' : ''}> 세워서 (후면 카메라 → 대물렌즈)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="free" ${S.mount === 'free' ? 'checked' : ''}> 어댑터 등 아무 각도 (싱크 2회로 자동 결정)</label></div>
-    ${c('mirror', '좌우 반전 (천정 프리즘 상)')}
-    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '소리 알림 (시야에 들어올 때)')}
+    ${c('mirror', '좌우 반전 (아이피스 상과 비교할 때만)')}
+    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (띠띠띠 → 시야에 들어오면 띠링)')}
+    <div class="set"><span>소리 크기</span><input type="range" min="0.1" max="1" step="0.1" data-k="vol" value="${S.vol}"></div>
+    <button class="btn" id="sndTest">소리 미리듣기</button>
+    <p style="color:var(--sub);font-size:13px">아이폰 무음 스위치가 켜져 있으면 안 들릴 수 있어요.</p>
     <div class="set"><span>별 등급 한계 <b class="num" id="magv">${fmt(S.mag)}</b></span><input type="range" min="3" max="6.5" step="0.5" data-k="mag" value="${S.mag}"></div>
     <h3>위치</h3>${c('manual', '위치 직접 입력')}${n('lat', '위도')}${n('lon', '경도')}
     <div class="set"><span>현재 사용 중</span><span class="num" style="color:var(--sub)">${fmt(st.lat, 4)}, ${fmt(st.lon, 4)} · ${esc(st.locSrc)}</span></div>
     <h3>사용 방법</h3>
     <p><b>1. 폰 고정</b> — 폰 윗변(노치 쪽)이 경통이 보는 방향과 나란하게. 폰이 옆으로 돌아가 있어도 괜찮고, 약간 틀어진 건 싱크가 보정해요. 윗변을 나란히 맞추기 어려우면 장착 방식을 '아무 각도'로 바꾸고 별 2개로 싱크하세요.</p>
-    <p><b>천정미러를 돌리면</b> — 폰 방향이 바뀌니 싱크 초기화 후 다시 2개 싱크하세요. 아이피스 상과 지도를 맞추려면 '좌우 반전'을 켜 두세요.</p>
+    <p><b>천정미러를 돌리면</b> — 폰 방향이 바뀌니 싱크를 초기화하고 다시 하세요. '좌우 반전'을 켜면 지도가 아이피스 상처럼 뒤집히지만, 화살표 방향도 같이 뒤집혀 보이니 평소엔 꺼 두세요.</p>
     <p><b>2. 나침반 보정</b> — 폰을 8자로 몇 번 흔들기. 금속 삼각대·차 근처는 피하기.</p>
     <p><b>3. 싱크</b> — 아는 밝은 별을 저배율 시야 중앙에 맞추고 싱크. 서로 먼 별 2~3개면 가장 정확해요.</p>
     <p><b>4. 찾기</b> — 천체를 고르면 아래에 돌릴 방향이 나와요. 시야에 들어오면 소리가 나요. 저배율로 중앙에 맞춘 뒤 고배율로 바꾸세요.</p>
@@ -439,6 +477,7 @@ $('#setBody').addEventListener('input', e => {
     const k = t.dataset.k;
     if (t.type === 'checkbox') S[k] = t.checked; else { const v = parseFloat(t.value); if (!isFinite(v)) return; S[k] = v; }
     if (k === 'mag') $('#magv').textContent = fmt(S.mag);
+    if (k === 'vol' && master) master.gain.value = S.vol;
     if (k === 'red') document.body.classList.toggle('red', S.red);
     if (['manual', 'lat', 'lon'].includes(k)) computeSky();
   } else if (t.dataset.ep) {
@@ -450,8 +489,103 @@ $('#setBody').addEventListener('input', e => {
 $('#setBody').addEventListener('change', e => { if (e.target.dataset.ep || ['focal', 'aperture'].includes(e.target.dataset.k)) renderSet(); });
 $('#setBody').addEventListener('click', e => {
   if (e.target.id === 'epAdd') { S.eps.push({ f: 20, a: 52, on: true }); save(); renderSet(); }
+  if (e.target.id === 'sndTest') previewSound();
   const d = e.target.closest('[data-del]'); if (d) { S.eps.splice(+d.dataset.del, 1); save(); renderSet(); }
 });
+
+// ---------- 투어 ----------
+// [id, 무엇이 보이는지, 추천 아이피스]  (90mm f/6.7 기준)
+const TOUR = [
+  ['body-moon', '명암 경계선(밝은 곳과 어두운 곳 사이)의 크레이터가 가장 입체적이에요', '25mm → 10mm'],
+  ['body-jupiter', '줄무늬 2개와 갈릴레이 위성 4개가 일렬로 보여요', '10mm'],
+  ['body-saturn', '고리가 또렷하고, 가장 밝은 위성 타이탄도 보여요', '10mm'],
+  ['body-mars', '붉은 원반, 시상이 좋으면 극관과 어두운 무늬', '10mm'],
+  ['body-venus', '달처럼 차고 기우는 위상이 보여요', '10mm'],
+  ['body-uranus', '작은 청록빛 원반 — 별과 달리 퍼져 보여요', '10mm'],
+  ['HIP95947', '금색과 파란색 별 한 쌍, 색 대비가 가장 예쁜 이중성', '25mm'],
+  ['HIP65378', '옆에 알코르, 저배율에서도 미자르가 둘로 갈라져요', '25mm → 10mm'],
+  ['HIP9640', '주황색과 파란색 별의 이중성', '10mm'],
+  ['HIP91919', '별 2개가 각각 또 둘로 갈라지는 4중성 (고배율, 어려움)', '25mm → 10mm'],
+  ['HIP50583', '노란 두 별이 붙어 있는 이중성', '10mm'],
+  ['HIP8832', '똑같이 흰 두 별이 나란한 이중성', '25mm'],
+  ['HIP36850', '하얀 두 별이 가깝게 붙은 이중성', '10mm'],
+  ['HIP24436', '밝은 리겔 옆 아주 작은 동반성 — 시상 좋을 때', '10mm'],
+  ['M45', '시야를 가득 채우는 푸른 별무리', '25mm'],
+  ['M42', '새 날개 모양 성운과 가운데 트라페지움 4중성', '25mm → 10mm'],
+  ['M31', '길쭉하고 뿌연 빛, 옆에 위성은하 M32·M110', '25mm'],
+  ['NGC869', '두 성단이 나란히 — 저배율로 함께 보기', '25mm'],
+  ['M13', '공 모양 구상성단, 가장자리가 오돌토돌하게', '10mm'],
+  ['M44', '벌집처럼 흩어진 큰 산개성단', '25mm'],
+  ['M35', '별이 가득한 큰 산개성단', '25mm'],
+  ['M36', '작고 촘촘한 성단 (M37·M38과 한 줄)', '25mm'],
+  ['M37', '마차부자리 성단 중 별이 가장 많아요', '25mm'],
+  ['M38', '십자 모양 별 배열', '25mm'],
+  ['M41', '시리우스 아래쪽의 밝은 산개성단', '25mm'],
+  ['M47', '밝은 별이 듬성듬성한 성단', '25mm'],
+  ['M11', 'V자 모양의 빽빽한 성단', '25mm → 10mm'],
+  ['Cr399', '옷걸이 모양 별 배열', '25mm'],
+  ['M57', '작은 도넛 모양 — 고배율로', '10mm'],
+  ['M27', '아령(사과 심) 모양 성운', '25mm'],
+  ['M8', '성운 속 성단, 어두운 띠가 가로질러요', '25mm'],
+  ['M22', '크고 밝은 구상성단', '25mm → 10mm'],
+  ['M7', '맨눈으로도 보이는 큰 성단', '25mm'],
+  ['M6', '나비 모양 성단', '25mm'],
+  ['M3', '밝고 둥근 구상성단', '10mm'],
+  ['M5', '중심이 밝은 구상성단', '10mm'],
+  ['M92', 'M13 옆의 작은 구상성단', '10mm'],
+  ['M15', '중심이 진한 구상성단', '10mm'],
+  ['M81', '타원형 M81과 가는 막대 M82가 한 시야에', '25mm'],
+  ['M33', '크고 희미해요 — 어두운 하늘에서만', '25mm'],
+  ['M51', '희미한 빛 두 개 — 어두운 하늘 필요', '25mm'],
+];
+const TIP = Object.fromEntries(TOUR.map(t => [t[0], t]));
+let SEEN = {};
+try { SEEN = JSON.parse(localStorage.getItem('sp.seen.v1') || '{}'); } catch (e) {}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const markSeen = id => { SEEN[id] = today(); try { localStorage.setItem('sp.seen.v1', JSON.stringify(SEEN)); } catch (e) {} };
+// 시간각(도): 클수록 서쪽으로 많이 넘어가 곧 지는 천체
+const hourAngle = e => { const p = st.lat * D2R; return Math.atan2(-e[0], -Math.sin(p) * e[1] + Math.cos(p) * e[2]) * R2D; };
+
+function buildTour() {
+  const moon = st.bodies.moon.e, moonUp = Astro.altAz(moon).alt > 0;
+  const items = TOUR.map(([id, tip, ep]) => {
+    const o = BYID[id]; const e = o && objENU(o); if (!e) return null;
+    const h = Astro.altAz(e);
+    return { id, o, tip, ep, alt: h.alt, az: h.az, ha: hourAngle(e), moonClose: moonUp && o.kind === 'dso' && V.angle(e, moon) < 25 };
+  }).filter(r => r && r.alt > (r.o.kind === 'body' ? 8 : 20));
+  items.sort((a, b) => b.ha - a.ha);
+  return items;
+}
+function tourGo(i) {
+  if (!st.tour || i < 0 || i >= st.tour.list.length) return;
+  st.tour.i = i; setTarget(BYID[st.tour.list[i]]); st.tourOn = true;
+  if (st.fov > 20) setFov(Math.max(4, widestFov() * 5));
+}
+function renderTour() {
+  const items = buildTour(), sunAlt = Astro.altAz(st.bodies.sun.e).alt;
+  const moonH = Astro.altAz(st.bodies.moon.e);
+  let head = '';
+  if (sunAlt > -12) head += `<p style="color:var(--warn)">아직 하늘이 밝아요 (태양 고도 ${fmt(sunAlt)}°). 달·행성·밝은 이중성부터 보세요.</p>`;
+  if (moonH.alt > 0) head += `<p style="color:var(--sub);font-size:14px">달이 떠 있어요 (고도 ${Math.round(moonH.alt)}°). 달 가까운 희미한 천체에는 '달빛' 표시가 붙어요.</p>`;
+  const seenN = items.filter(r => SEEN[r.id] === today()).length;
+  const resume = st.tour && st.tour.list.length ? `<button class="btn" id="tResume">이어서 하기 (${st.tour.i + 1}/${st.tour.list.length})</button> ` : '';
+  $('#tourHead').innerHTML = head + `<p>지금 보이는 추천 대상 <b>${items.length}개</b>, 곧 지는 것(서쪽)부터 순서대로예요.${seenN ? ` 오늘 ${seenN}개 봤어요.` : ''}</p>` +
+    `${resume}<button class="btn" id="tStart" style="background:var(--ink);color:var(--bg)">처음부터 투어 시작</button>`;
+  $('#tourList').innerHTML = items.map((r, i) => `<button class="row" data-ti="${i}"><span><b>${i + 1}. ${esc(dispName(r.o))}${SEEN[r.id] ? ' <span style="color:var(--good)">✓</span>' : ''}${r.moonClose ? ' <span class="badge">달빛</span>' : ''}</b><small>${esc(r.tip)} · ${esc(r.ep)}</small></span><span class="r num">고도 ${Math.round(r.alt)}°<br><span class="dim">${compass(r.az)}</span></span></button>`).join('')
+    || '<p style="color:var(--sub)">지금 높이 떠 있는 추천 대상이 없어요.</p>';
+  st.tourDraft = items.map(r => r.id);
+  const go = i => { st.tour = { list: st.tourDraft.slice(), i: 0 }; closeSheets(); tourGo(i); };
+  $('#tStart').onclick = () => go(0);
+  const rs = $('#tResume'); if (rs) rs.onclick = () => { closeSheets(); tourGo(st.tour.i); };
+  $('#tourList').onclick = e => { const b = e.target.closest('[data-ti]'); if (b) go(+b.dataset.ti); };
+}
+$('#tPrev').onclick = () => { if (st.tour) tourGo(st.tour.i - 1); };
+$('#tNext').onclick = () => {
+  if (!st.tour) return; markSeen(st.tour.list[st.tour.i]);
+  if (st.tour.i + 1 < st.tour.list.length) tourGo(st.tour.i + 1);
+  else { const n = st.tour.list.filter(id => SEEN[id] === today()).length; st.tourOn = false; st.target = null;
+    ask('투어 끝!', `오늘 추천 대상 ${n}개를 봤어요.`, '확인', () => {}); }
+};
 
 // ---------- 버튼 ----------
 const setFov = v => { st.fov = Math.max(0.5, Math.min(140, v)); };
@@ -461,7 +595,8 @@ $('#bIn').onclick = () => setFov(st.fov / 2);
 $('#bOut').onclick = () => setFov(st.fov * 2);
 $('#bFind').onclick = () => setFov(Math.max(4, widestFov() * 5));
 $('#bSet').onclick = () => { renderSet(); openSheet('shSet'); };
-$('#gclose').onclick = () => { st.target = null; };
+$('#bTour').onclick = () => { renderTour(); openSheet('shTour'); };
+$('#gclose').onclick = () => { st.target = null; st.tourOn = false; };
 $('#gsync').onclick = () => { const o = st.target; if (!o) return;
   ask(`${dispName(o)}로 싱크`, '아이피스로 보면서 목표를 정확히 중앙에 맞춘 뒤 누르세요. 다음 목표부터 더 정확해져요.', '지금 시야 정중앙에 있어요', () => addSync(o)); };
 $('#sunOk').onclick = () => { st.sunOK = true; };
@@ -485,7 +620,9 @@ document.body.classList.toggle('red', S.red);
 computeSky();
 setInterval(computeSky, 1000);
 requestAnimationFrame(loop);
-const begin = () => { $('#start').hidden = true; startGPS(); keepAwake(); beep(1, 0.01); };
+const begin = () => { $('#start').hidden = true; startGPS(); keepAwake();
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  if (audio()) tone(20, actx.currentTime, 0.02, 0.0002); };
 $('#goSensor').onclick = async () => { begin(); await startSensor(); };
 $('#goManual').onclick = () => { begin(); };
 if (location.protocol !== 'https:' && !/^(localhost|127\.)/.test(location.hostname)) $('#startNote').textContent = '⚠️ 센서와 GPS는 https:// 주소에서만 동작해요. GitHub Pages 같은 곳에 올려서 여세요.';
