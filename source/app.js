@@ -153,21 +153,22 @@ function tone(freq, t0, dur, peak) {
 const pip = () => { if (!S.sound || !audio()) return; tone(1046.5, actx.currentTime, 0.13, 0.55); };          // 띠
 const chime = () => { if (!S.sound || !audio()) return; const t = actx.currentTime;                              // 띠링
   tone(1318.5, t, 0.45, 0.5); tone(1975.5, t + 0.14, 1.1, 0.45); };
-const BEEP_START = 20;   // 이 각도 안으로 들어오면 띠띠 시작
+const BEEP_START = 45;   // 이 각도보다 멀면 조용, 안으로 들어오면 띠… 시작
 function proximitySound(sep, half, alt) {
-  if (!S.sound || alt <= 0) return;
+  if (!S.sound || alt <= 0 || sep >= BEEP_START) { st.chimed = false; return; }
   const now = performance.now();
-  if (sep <= half) { if (!st.chimed) { chime(); st.chimed = true; } return; }
+  if (sep <= half && !st.chimed) { chime(); st.chimed = true; st.lastPip = now + 900; return; }   // 시야에 들어오면 띠링
   if (sep > half * 1.4) st.chimed = false;
-  if (st.chimed || sep >= BEEP_START) return;
-  const t = Math.max(0, Math.min(1, (sep - half) / (BEEP_START - half)));
-  const interval = 110 + t * t * 950;          // 가까울수록 빨라짐: 약 1초 → 0.11초 간격
+  const t = Math.max(0, Math.min(1, sep / BEEP_START));
+  const interval = 80 + Math.pow(t, 1.3) * 1100;       // 멀면 약 1.2초, 가까울수록 빨라져 시야 안에선 거의 연속
   if (now - st.lastPip > interval) { pip(); st.lastPip = now; }
 }
 function previewSound() {
   if (!audio()) return;
-  const t = actx.currentTime; [0, 0.7, 1.2, 1.55, 1.8, 2.0, 2.16, 2.3].forEach(d => tone(1046.5, t + d, 0.13, 0.55));
-  setTimeout(chime, 2600);
+  const t = actx.currentTime, ds = [0, 1.0, 1.85, 2.55, 3.1, 3.5, 3.8, 4.02, 4.2];
+  ds.forEach(d => tone(1046.5, t + d, 0.13, 0.55));
+  setTimeout(chime, 4500);
+  [5.5, 5.6, 5.7, 5.8, 5.9, 6.0].forEach(d => tone(1046.5, t + d, 0.09, 0.5));
 }
 
 // ---------- 싱크 ----------
@@ -454,7 +455,7 @@ function renderSet() {
     <div class="set"><label><input type="radio" name="mount" value="back" ${S.mount === 'back' ? 'checked' : ''}> 세워서 (후면 카메라 → 대물렌즈)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="free" ${S.mount === 'free' ? 'checked' : ''}> 어댑터 등 아무 각도 (싱크 2회로 자동 결정)</label></div>
     ${c('mirror', '좌우 반전 (아이피스 상과 비교할 때만)')}
-    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (띠띠띠 → 시야에 들어오면 띠링)')}
+    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 띠…띠띠, 시야에 들어오면 띠링)')}
     <div class="set"><span>소리 크기</span><input type="range" min="0.1" max="1" step="0.1" data-k="vol" value="${S.vol}"></div>
     <button class="btn" id="sndTest">소리 미리듣기</button>
     <p style="color:var(--sub);font-size:13px">아이폰 무음 스위치가 켜져 있으면 안 들릴 수 있어요.</p>
