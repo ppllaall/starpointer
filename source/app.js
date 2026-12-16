@@ -1,5 +1,5 @@
 {
-const APP_VERSION = '12-17 v14 (은하수·땅·시간 흐름)';
+const APP_VERSION = '12-17 v15 (스텔라리움풍 그래픽)';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -8,11 +8,12 @@ const compass = az => COMPASS[Math.floor((Astro.norm360(az) + 22.5) / 45) % 8];
 
 // ---------- 설정 ----------
 const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 10, a: 52, on: true }], mount: 'top', mirror: false,
-  red: true, cons: true, labels: true, mag: 5.5, sound: true, vol: 0.6, voice: 'drop', manual: false, lat: 37.5665, lon: 126.978 };
+  red: true, cons: true, labels: true, mag: 6.5, sound: true, vol: 0.6, voice: 'drop', manual: false, lat: 37.5665, lon: 126.978 };
 let S = { ...DEF };
 try { const raw = localStorage.getItem('sp.settings.v1'); if (raw) S = { ...DEF, ...JSON.parse(raw) }; } catch (e) {}
 const save = () => { try { localStorage.setItem('sp.settings.v1', JSON.stringify(S)); } catch (e) {} };
-if ((S.sv || 0) < 2) { S.voice = 'drop'; S.sv = 2; save(); }   // 기본 소리를 별방울로 맞춤
+if ((S.sv || 0) < 2) { S.voice = 'drop'; S.sv = 2; save(); }
+if (S.sv < 3) { S.mag = Math.max(S.mag, 6.5); S.sv = 3; save(); }   // 기본 소리를 별방울로 맞춤
 const tDefault = () => S.mount === 'top' ? [0, 1, 0] : [0, 0, -1];
 const isFree = () => S.mount === 'free';
 const trueFov = ep => ep.a / (S.focal / ep.f);
@@ -34,6 +35,13 @@ const CONS = DATA.cons.map(c => ({ id: c[0], ko: c[2], j: Astro.vecRaDec(c[3], c
   segs: c[5].map(seg => seg.map(p => ({ j: Astro.vecRaDec(p[0], p[1]), e: [0, 0, 1] }))) }));
 DATA.cons.forEach((c, i) => OBJS.push({ id: 'CON-' + c[0], kind: 'con', con: i, ko: c[2], en: c[1], mag: 3, detail: '별자리 중심' }));
 const BYID = Object.fromEntries(OBJS.map(o => [o.id, o]));
+// 6~8등급 어두운 별 (바이너리: ra u16, dec i16, mag u8, bv i8)
+const FAINT = (() => { const bin = atob(DATA.faint), n = bin.length / 6 | 0, j = new Float32Array(n * 3), e = new Float32Array(n * 3), mag = new Float32Array(n), bv = new Float32Array(n);
+  const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const dv = new DataView(u8.buffer);
+  for (let i = 0; i < n; i++) { const o = i * 6, ra = dv.getUint16(o, true) / 65535 * 360, dec = dv.getInt16(o + 2, true) / 32767 * 90;
+    const v = Astro.vecRaDec(ra, dec); j[i * 3] = v[0]; j[i * 3 + 1] = v[1]; j[i * 3 + 2] = v[2]; mag[i] = dv.getUint8(o + 4) / 50 + 4; bv[i] = dv.getInt8(o + 5) / 60; }
+  return { n, j, e, mag, bv }; })();
 
 // ---------- 상태 ----------
 const st = { lat: S.lat, lon: S.lon, locSrc: '기본값(서울)', gps: null, J2E: null, H: null, bodies: {}, bodyT: 0,
@@ -65,6 +73,8 @@ function computeSky() {
   st.J2E = M.mm(st.H, Astro.precession(jd));
   for (const s of STARS) s.e = Astro.refract(M.mv(st.J2E, s.j));
   for (const d of DSOS) d.e = Astro.refract(M.mv(st.J2E, d.j));
+  { const J = st.J2E, F = FAINT; for (let i = 0; i < F.n; i++) { const x = F.j[i * 3], y = F.j[i * 3 + 1], z = F.j[i * 3 + 2];
+      F.e[i * 3] = J[0][0] * x + J[0][1] * y + J[0][2] * z; F.e[i * 3 + 1] = J[1][0] * x + J[1][1] * y + J[1][2] * z; F.e[i * 3 + 2] = J[2][0] * x + J[2][1] * y + J[2][2] * z; } }
   for (const c of CONS) { c.e = M.mv(st.J2E, c.j); for (const seg of c.segs) for (const p of seg) p.e = Astro.refract(M.mv(st.J2E, p.j)); }
   if (Math.abs(now - st.bodyT) > 10000 || !st.bodies.sun || st.bodyLat !== st.lat) {
     st.bodyRaw = {};
@@ -326,12 +336,21 @@ function makeProj(center, fov, w, h) {
 // ---------- 하늘 배경: 시간대별 하늘색 + 은하수 + 지평선 아래 땅 ----------
 let MW = null, MWW = 0, MWH = 0;
 { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
-    const g = c.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data;
-    MW = new Uint8Array(c.width * c.height); for (let i = 0; i < MW.length; i++) MW[i] = d[i * 4]; MWW = c.width; MWH = c.height; bgKey = ''; };
+    const g = c.getContext('2d'); g.drawImage(im, 0, 0); MW = g.getImageData(0, 0, c.width, c.height).data; MWW = c.width; MWH = c.height; bgKey = ''; };
   im.src = DATA.mw; }
-// 지평선 산 실루엣 높이(도)
-const ridge = az => { const a = az * D2R; return Math.max(0.15, 0.85 + 0.5 * Math.sin(3 * a + 0.7) + 0.33 * Math.sin(7 * a + 2.1) + 0.2 * Math.sin(13 * a + 0.3) + 0.1 * Math.sin(29 * a + 1.3)); };
-const hidden = e => e[2] < 0.04 && Math.asin(e[2]) * R2D < ridge(Astro.norm360(Math.atan2(e[0], e[1]) * R2D));
+// 지평선 실루엣: 낮은 산 + 나무 무리 (0.25° 간격, 단위: 도)
+const SIL = new Float32Array(1440);
+{ let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const base = new Float32Array(1440);
+  for (let i = 0; i < 1440; i++) { const a = i / 4 * D2R; base[i] = Math.max(0.25, 1.0 + 0.7 * Math.sin(2 * a + 0.7) + 0.4 * Math.sin(5 * a + 2.1) + 0.2 * Math.sin(11 * a + 0.3) + 0.08 * Math.sin(31 * a)); }
+  SIL.set(base);
+  for (let c = 0; c < 34; c++) { const center = rnd() * 1440, cnt = 2 + Math.floor(rnd() * 10);
+    for (let t = 0; t < cnt; t++) { const pos = center + (rnd() - 0.5) * 36, w = 1.5 + rnd() * 4.5, h = 0.6 + rnd() * 2.4, conifer = rnd() < 0.45;
+      for (let k = -Math.ceil(w); k <= Math.ceil(w); k++) { const u = Math.abs(k) / w; if (u > 1) continue; const i = ((Math.round(pos) + k) % 1440 + 1440) % 1440;
+        const prof = conifer ? Math.pow(1 - u, 1.2) : Math.sqrt(1 - u * u) * (0.85 + 0.15 * rnd()); SIL[i] = Math.max(SIL[i], base[i] + h * prof); } } } }
+const silAt = az => { const x = Astro.norm360(az) * 4, i = Math.floor(x), f = x - i; return SIL[i % 1440] * (1 - f) + SIL[(i + 1) % 1440] * f; };
+const ridge = silAt;
+const hidden = e => e[2] < 0.08 && Math.asin(e[2]) * R2D < silAt(Math.atan2(e[0], e[1]) * R2D);
 const lerp = (a, b, t) => a + (b - a) * t;
 const SKY = [ // [태양고도, 천정색, 지평선색]
   [-90, [3, 6, 14], [14, 19, 34]], [-18, [3, 6, 14], [14, 19, 34]], [-12, [8, 15, 36], [42, 46, 72]],
@@ -344,7 +363,7 @@ function skyPalette(sunAlt) {
 const bgCv = document.createElement('canvas'), bgCtx = bgCv.getContext('2d');
 let bgKey = '', bgImg = null, bgTime = 0;
 function drawBackground(pr) {
-  const bw = Math.ceil(W / 4), bh = Math.ceil(Hh / 4);
+  const bw = Math.ceil(W / 3), bh = Math.ceil(Hh / 3);
   const key = [bw, bh, pr.c.map(v => v.toFixed(4)).join(), st.fov.toFixed(2), S.red, S.mirror, MW ? 1 : 0].join('|');
   const now = performance.now();
   if (key !== bgKey || now - bgTime > (clock.speed === 1 ? 3000 : 120)) {
@@ -355,8 +374,8 @@ function drawBackground(pr) {
     const pal = skyPalette(sunAlt), glow = Math.max(0, 1 - Math.abs(sunAlt + 2) / 10) * 0.7;
     const moonE = st.bodies.moon ? st.bodies.moon.e : [0, 0, -1], moonUp = moonE[2] > 0 ? Math.min(1, moonE[2] * 3) * (st.moonIllum || 0) : 0;
     const mwK = Math.max(0, Math.min(1, (-sunAlt - 10) / 8)) * (1 - 0.65 * moonUp) * 0.42;
+    st.gnd = sunAlt > 0 ? [40, 50, 36] : sunAlt > -12 ? [8 + (sunAlt + 12) * 2.6, 10 + (sunAlt + 12) * 3.3, 9 + (sunAlt + 12) * 2.25] : [7, 9, 8];
     const J = st.J2E, mir = S.mirror ? -1 : 1, C = pr.c, R = pr.r, U = pr.u, sx = W / bw, sy = Hh / bh;
-    const gnd = sunAlt > 0 ? [38, 50, 34] : sunAlt > -12 ? [20 + sunAlt, 26 + sunAlt, 20 + sunAlt] : [9, 12, 10];
     let o = 0;
     for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++, o += 4) {
       const X = mir * ((i + 0.5) * sx - pr.cx) / pr.scale, Y = (pr.cy - (j + 0.5) * sy) / pr.scale, rho = Math.hypot(X, Y);
@@ -365,20 +384,17 @@ function drawBackground(pr) {
         d = [cs * C[0] + sn * (X * R[0] + Y * U[0]), cs * C[1] + sn * (X * R[1] + Y * U[1]), cs * C[2] + sn * (X * R[2] + Y * U[2])]; }
       const alt = Math.asin(Math.max(-1, Math.min(1, d[2]))) * R2D;
       let r, g, b;
-      const rg = alt < 2.2 ? ridge(Astro.norm360(Math.atan2(d[0], d[1]) * R2D)) : 0;
-      if (alt < rg) {   // 땅
-        const k = Math.max(0.35, 1 - (rg - alt) / 25); r = gnd[0] * k; g = gnd[1] * k; b = gnd[2] * k;
-      } else {
-        const f = Math.exp(-Math.max(0, alt) / 14);
+      { const f = Math.exp(-Math.max(0, alt) / 14);
         r = lerp(pal.zen[0], pal.hor[0], f); g = lerp(pal.zen[1], pal.hor[1], f); b = lerp(pal.zen[2], pal.hor[2], f);
         if (glow > 0) { const cosA = d[0] * sunE[0] + d[1] * sunE[1] + d[2] * sunE[2], gl = glow * Math.exp(-(1 - cosA) * 4) * (0.4 + f);
           r += 255 * gl * 0.55; g += 160 * gl * 0.55; b += 90 * gl * 0.55; }
-        if (MW && mwK > 0 && alt > 0) {
+        if (MW && mwK > 0 && alt > -2) {
           const jx = J[0][0] * d[0] + J[1][0] * d[1] + J[2][0] * d[2], jy = J[0][1] * d[0] + J[1][1] * d[1] + J[2][1] * d[2], jz = J[0][2] * d[0] + J[1][2] * d[1] + J[2][2] * d[2];
           const ra = Astro.norm360(Math.atan2(jy, jx) * R2D), dec = Math.asin(Math.max(-1, Math.min(1, jz))) * R2D;
-          const lum = MW[Math.min(MWH - 1, ((90 - dec) / 180 * MWH) | 0) * MWW + Math.min(MWW - 1, (ra / 360 * MWW) | 0)] / 255;
-          const ext = Math.pow(Math.min(1, alt / 20), 0.7), m = lum * mwK * ext * 255;
-          r += m * 0.78; g += m * 0.82; b += m * 0.95;
+          const ti = (Math.min(MWH - 1, ((90 - dec) / 180 * MWH) | 0) * MWW + Math.min(MWW - 1, (ra / 360 * MWW) | 0)) * 4;
+          const ext = Math.pow(Math.max(0, Math.min(1, alt / 25)), 0.8), k2 = mwK * ext * 1.25;
+          const sat = v => 255 * (1 - Math.exp(-v / 160));   // 밝은 곳이 하얗게 날아가지 않게
+          r += sat(MW[ti] * k2 * 1.6) * 0.62; g += sat(MW[ti + 1] * k2 * 1.6) * 0.62; b += sat(MW[ti + 2] * k2 * 1.6) * 0.62;
         }
       }
       if (S.red) { const L = (0.3 * r + 0.59 * g + 0.11 * b) * 0.9; r = L; g = L * 0.1; b = L * 0.07; }
@@ -389,6 +405,47 @@ function drawBackground(pr) {
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(bgCv, 0, 0, W, Hh);
 }
+
+// 땅: 화면 열마다 하늘/땅 경계를 찾아 선명하게 채움
+function invDir(pr, x, y) {
+  const X = (S.mirror ? -1 : 1) * (x - pr.cx) / pr.scale, Y = (pr.cy - y) / pr.scale, rho = Math.hypot(X, Y);
+  if (rho < 1e-9) return pr.c;
+  const c = 2 * Math.atan(rho / 2), cs = Math.cos(c), sn = Math.sin(c) / rho, C = pr.c, R = pr.r, U = pr.u;
+  return [cs * C[0] + sn * (X * R[0] + Y * U[0]), cs * C[1] + sn * (X * R[1] + Y * U[1]), cs * C[2] + sn * (X * R[2] + Y * U[2])];
+}
+const isGround = d => { const alt = Math.asin(Math.max(-1, Math.min(1, d[2]))) * R2D; return alt < 0 || (alt < 4.5 && alt < silAt(Math.atan2(d[0], d[1]) * R2D)); };
+function drawGround(pr) {
+  const step = 2, ys = []; let any = false, minY = Hh;
+  for (let x = 0; x <= W + step; x += step) {
+    let y;
+    if (!isGround(invDir(pr, x, Hh))) y = Hh + 2;
+    else if (isGround(invDir(pr, x, 0))) y = -2;
+    else { let lo = 0, hi = Hh; for (let k = 0; k < 13; k++) { const mid = (lo + hi) / 2; if (isGround(invDir(pr, x, mid))) hi = mid; else lo = mid; } y = hi; }
+    ys.push([x, y]); if (y < Hh) { any = true; minY = Math.min(minY, y); }
+  }
+  if (!any) return;
+  const g0 = st.gnd || [7, 9, 8], col = (k, a = 1) => S.red ? `rgba(${Math.round(g0[0] * 1.6 * k)},0,0,${a})` : `rgba(${Math.round(g0[0] * k)},${Math.round(g0[1] * k)},${Math.round(g0[2] * k)},${a})`;
+  const gr = ctx.createLinearGradient(0, minY, 0, Hh); gr.addColorStop(0, col(1.25)); gr.addColorStop(1, col(0.45));
+  ctx.beginPath(); ctx.moveTo(-2, Hh + 2); for (const [x, y] of ys) ctx.lineTo(x, y); ctx.lineTo(W + 2, Hh + 2); ctx.closePath();
+  ctx.fillStyle = gr; ctx.fill();
+}
+// 별 스프라이트: 가운데가 밝고 주변이 부드럽게 퍼지는 별빛
+const SPR = {};
+function sprite(rgb) {
+  const key = rgb.join(); if (SPR[key]) return SPR[key];
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  const [r, gg, b] = rgb;
+  gr.addColorStop(0, `rgba(255,255,255,1)`); gr.addColorStop(0.07, `rgba(${r},${gg},${b},1)`); gr.addColorStop(0.18, `rgba(${r},${gg},${b},.45)`);
+  gr.addColorStop(0.4, `rgba(${r},${gg},${b},.12)`); gr.addColorStop(1, `rgba(${r},${gg},${b},0)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return (SPR[key] = c);
+}
+function bvRGB(bv) {
+  if (S.red) return [255, 50, 35];
+  const t = Math.max(-0.4, Math.min(2, bv));
+  if (t < 0) return [165, 195, 255]; if (t < 0.4) return [200 + t * 120, 220 + t * 40, 255];
+  if (t < 0.9) return [255, 236 - (t - 0.4) * 40, 225 - (t - 0.4) * 120]; return [255, 212 - (t - 0.9) * 60, 160 - (t - 0.9) * 70];
+}
+const bvKey = bv => S.red ? 0 : Math.round(Math.max(-0.4, Math.min(2, bv)) * 5) / 5;
 
 // 달 위상 그리기: 태양 쪽이 밝게
 function drawMoon(pr, q, r, P) {
@@ -407,7 +464,7 @@ function drawMoon(pr, q, r, P) {
 // ---------- 그리기 ----------
 const cv = $('#sky'), ctx = cv.getContext('2d');
 let W = 0, Hh = 0, DPR = 1;
-function resize() { DPR = Math.min(window.devicePixelRatio || 1, 3); W = innerWidth; Hh = innerHeight; cv.width = W * DPR; cv.height = Hh * DPR; }
+function resize() { DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; Hh = innerHeight; cv.width = W * DPR; cv.height = Hh * DPR; }
 addEventListener('resize', resize); resize();
 
 function pal() {
@@ -436,34 +493,45 @@ function draw() {
   const starFade = sunAltNow > -3 ? 0.3 : sunAltNow > -12 ? lerp(1, 0.3, (sunAltNow + 12) / 9) : 1;
   // 별자리 선
   if (S.cons) {
-    ctx.strokeStyle = P.con; ctx.lineWidth = 1; ctx.beginPath();
+    ctx.strokeStyle = P.con; ctx.lineWidth = 0.8; ctx.globalAlpha = 0.75; ctx.beginPath();
     for (const c of CONS) for (const seg of c.segs) {
       let prev = null;
       for (const pt of seg) { const q = pt.e[2] > -0.01 ? pr.p(pt.e) : null;
         if (prev && q && Math.abs(prev[0] - q[0]) + Math.abs(prev[1] - q[1]) < W) { ctx.moveTo(prev[0], prev[1]); ctx.lineTo(q[0], q[1]); }
         prev = q; }
     }
-    ctx.stroke();
+    ctx.stroke(); ctx.globalAlpha = 1;
     if (S.labels && st.fov > 15) {
       ctx.font = '12px -apple-system,sans-serif'; ctx.fillStyle = P.con; ctx.textAlign = 'center';
       for (const c of CONS) { if (c.e[2] < 0.03) continue; const q = pr.p(c.e); if (onScr(q)) ctx.fillText(c.ko, q[0], q[1]); }
     }
   }
   // 별
-  const lim = Math.min(6.5, S.mag + Math.max(0, (40 - st.fov) / 40));
-  const labLim = st.fov > 60 ? 1.6 : st.fov > 25 ? 2.6 : 4.2;
+  const lim = Math.min(8, S.mag + Math.max(0, (60 - st.fov) / 60) * 2.2);
+  const labLim = st.fov > 60 ? 1.6 : st.fov > 25 ? 2.4 : 3.3, zk = Math.max(0.85, Math.min(1.7, Math.pow(60 / st.fov, 0.22)));
   let labels = 0;
+  // 어두운 별: 작은 점
+  if (lim > 6) {
+    const F = FAINT, c = pr.c, cl = Math.cos(Math.min(Math.PI * 0.6, st.fov * 0.9 * D2R));
+    ctx.fillStyle = S.red ? 'rgb(255,60,40)' : 'rgb(225,232,255)';
+    for (let i = 0; i < F.n; i++) {
+      const m = F.mag[i]; if (m > lim) continue;
+      const x = F.e[i * 3], y = F.e[i * 3 + 1], z = F.e[i * 3 + 2]; if (x * c[0] + y * c[1] + z * c[2] < cl || z < 0) continue;
+      const q = pr.p([x, y, z]); if (!q || q[0] < 0 || q[1] < 0 || q[0] > W || q[1] > Hh) continue;
+      const a = Math.min(0.9, 0.18 + 0.75 * Math.pow(10, -0.4 * (m - lim + 1.2))) * starFade; if (a < 0.05) continue;
+      ctx.globalAlpha = a; const sz = m < lim - 1 ? 1.6 : 1.2; ctx.fillRect(q[0] - sz / 2, q[1] - sz / 2, sz, sz);
+    }
+    ctx.globalAlpha = 1;
+  }
   ctx.font = '12px -apple-system,sans-serif'; ctx.textAlign = 'left';
   for (const s of STARS) {
     if (s.mag > lim) break;
-    const q = pr.p(s.e); if (!onScr(q, 4) || hidden(s.e)) continue;
-    const r = Math.max(0.7, Math.min(6, (lim + 1.2 - s.mag) * 0.75));
-    const b = (0.45 + 0.55 * Math.max(0, Math.min(1, (lim - s.mag) / 4))) * starFade;
-    if (s.mag < 1.2) { const gr = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], r * 4.5);
-      gr.addColorStop(0, starColor(s.bv, 0.35 * b, P)); gr.addColorStop(1, starColor(s.bv, 0, P));
-      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(q[0], q[1], r * 4.5, 0, 7); ctx.fill(); }
-    ctx.fillStyle = starColor(s.bv, b, P); ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, 7); ctx.fill();
-    if (S.labels && s.label && s.mag <= labLim && labels < 45) { ctx.fillStyle = P.sub; ctx.fillText(s.label, q[0] + r + 3, q[1]); labels++; }
+    const q = pr.p(s.e); if (!onScr(q, 20) || hidden(s.e)) continue;
+    const flux = Math.pow(10, -0.4 * (s.mag - Math.min(lim, 6.5)));
+    const size = Math.max(3, Math.min(56, 3.4 * Math.pow(flux, 0.33) * zk));
+    const a = Math.max(0.2, Math.min(1, 0.3 + 0.7 * Math.pow(flux, 0.35))) * starFade;
+    ctx.globalAlpha = a; ctx.drawImage(sprite(bvRGB(bvKey(s.bv))), q[0] - size / 2, q[1] - size / 2, size, size); ctx.globalAlpha = 1;
+    if (S.labels && s.label && s.mag <= labLim && labels < 45) { ctx.fillStyle = P.sub; ctx.fillText(s.label, q[0] + Math.max(5, size * 0.22) + 2, q[1]); labels++; }
   }
   // 메시에
   if (st.fov <= 100) {
@@ -480,6 +548,7 @@ function draw() {
     else { ctx.fillStyle = b.id === 'sun' ? (S.red ? P.ink : '#ffd23a') : P.tgt; ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, 7); ctx.fill(); }
     ctx.fillStyle = P.tgt; ctx.fillText(b.ko, q[0] + r + 4, q[1]);
   }
+  drawGround(pr);
   ctx.font = '700 13px -apple-system,sans-serif'; ctx.fillStyle = S.red ? P.sub : 'rgba(230,235,250,.75)'; ctx.textAlign = 'center';
   COMPASS.forEach((n, i) => { const q = pr.p(Astro.enu(-3, i * 45)); if (onScr(q)) ctx.fillText(n, q[0], q[1]); });
   // 아이피스 원 + 십자선
@@ -673,7 +742,7 @@ function renderSet() {
     <div class="set"><span style="font-size:14px;color:var(--sub)">${customRaw ? '내 소리 파일 저장됨' : '아직 넣은 소리 파일 없음'}</span><label class="chip" style="display:inline-flex;align-items:center">파일 고르기<input type="file" id="sndFile" accept="audio/*" hidden></label></div>
     <p style="color:var(--sub);font-size:13px">차 후진음을 폰으로 녹음하거나(음성 메모 앱) 받은 파일을 고르세요. 한 번 울리는 소리 하나만 짧게 잘라 넣으면 가장 좋아요. 시야에 들어오면 같은 소리가 높은 음으로 두 번 울려요.</p>
     <p style="color:var(--sub);font-size:13px">아이폰 무음 스위치가 켜져 있으면 안 들릴 수 있어요.</p>
-    <div class="set"><span>별 등급 한계 <b class="num" id="magv">${fmt(S.mag)}</b></span><input type="range" min="3" max="6.5" step="0.5" data-k="mag" value="${S.mag}"></div>
+    <div class="set"><span>별 등급 한계 <b class="num" id="magv">${fmt(S.mag)}</b></span><input type="range" min="4" max="8" step="0.5" data-k="mag" value="${S.mag}"></div>
     <h3>위치</h3>${c('manual', '위치 직접 입력')}${n('lat', '위도')}${n('lon', '경도')}
     <div class="set"><span>현재 사용 중</span><span class="num" style="color:var(--sub)">${fmt(st.lat, 4)}, ${fmt(st.lon, 4)} · ${esc(st.locSrc)}</span></div>
     <h3>사용 방법</h3>
@@ -863,5 +932,5 @@ if (location.protocol !== 'https:' && !/^(localhost|127\.)/.test(location.hostna
 let framed = false; try { framed = window.top !== window.self; } catch (e) { framed = true; }
 if (framed) { $('#startNote').textContent = 'Claude 미리보기 안에서는 동작 센서와 GPS가 막혀 있어서 "센서 없이 둘러보기"만 돼요. 실제 관측은 GitHub Pages 주소로 여세요.'; $('#goSensor').hidden = true; }
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__sp = { st, S, OBJS, BYID, setTarget, addSync, onOrient, computeSky, objENU, renderPreview };
+window.__sp = { draw: () => draw(), st, S, OBJS, BYID, setTarget, addSync, onOrient, computeSky, objENU, renderPreview };
 }
