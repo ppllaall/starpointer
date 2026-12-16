@@ -129,7 +129,7 @@ async function keepAwake() { try { if (navigator.wakeLock && document.visibility
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
 // ---------- 소리: 실제 악기처럼 때리는 소리(배음 + 타격 잡음 + 약한 방 울림) ----------
-const VOICES = [['drop', '별방울 (추천: 가까울수록 음이 올라감)'], ['radar', '후진 레이더 삐삐 (1130Hz 삼각파)'], ['vess', '하이브리드 후진 외부음풍 (우웅 우웅, 흉내)'], ['car', '주차 경고음풍 (뚜뚜뚜, 흉내)'], ['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
+const VOICES = [['drop', '별방울 (칼림바 톡톡, 추천)'], ['radar', '후진 레이더 삐삐 (1130Hz 삼각파)'], ['vess', '하이브리드 후진 외부음풍 (우웅 우웅, 흉내)'], ['car', '주차 경고음풍 (뚜뚜뚜, 흉내)'], ['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
 const VOICE_F = { drop: 440, radar: 1130, vess: 500, car: 830, marimba: 440, wood: 820, bell: 660, custom: 1 };
 // 사용자 소리 파일: IndexedDB에 원본 저장, 재생용 AudioBuffer는 메모리에
 let customRaw = null, customBuf = null;
@@ -244,8 +244,6 @@ function strike(a, dest, kind, f, t0, len = 1, vel = 1) {
     partial(a, dest, f * 9.2, t0, 0.04 * vel, 0.03 * len); noiseHit(a, dest, t0, 2200, 1.4, 0.14 * vel, 0.012);
   }
 }
-const DROP_NOTES = [440, 523.25, 587.33, 659.25, 783.99, 880];
-const dropNote = t => DROP_NOTES[Math.max(0, Math.min(5, Math.floor((1 - t) * 6)))];   // t: 0(가까움)~1(멂)
 let actx = null, master = null;
 function audio() {
   try {
@@ -256,22 +254,20 @@ function audio() {
   } catch (e) { return null; }
 }
 const voice = () => VOICE_F[S.voice] ? S.voice : 'drop';
-const pip = (iv = 1000, t = 1, inView = false) => { if (!S.sound || !audio()) return;
-  const k = voice(), f = k === 'drop' ? (inView ? 880 : dropNote(t)) : VOICE_F[k];
-  strike(actx, master, k, f, actx.currentTime, Math.max(0.3, Math.min(1, iv / 600)), k === 'drop' && inView ? 0.55 : (iv < 300 ? 0.8 : 1)); };
+const SND = window.__snd = { pip: 0, chime: 0 };
+const pip = (iv = 1000) => { if (!S.sound || !audio()) return; SND.pip++;
+  const k = voice(); strike(actx, master, k, VOICE_F[k], actx.currentTime, Math.max(0.3, Math.min(1, iv / 600)), iv < 300 ? 0.85 : 1); };
 function chimeAt(a, dest, kind, t) {
   if (kind === 'drop') { [880, 1108.73, 1318.51].forEach((f, i) => strike(a, dest, 'drop', f, t + i * 0.09, 2.2, 0.9)); return; }
   if (kind === 'custom' && customBuf) { strike(a, dest, kind, 1.26, t, 2, 1); strike(a, dest, kind, 1.68, t + 0.16, 2.6, 1); return; }
   const f = VOICE_F[kind === 'custom' ? 'marimba' : kind]; const k = kind === 'custom' ? 'marimba' : kind;
   strike(a, dest, k, f * 1.5, t, 2, 1); strike(a, dest, k, f * 2.25, t + 0.13, 2.6, 1); }
-const chime = () => { if (!S.sound || !audio()) return; chimeAt(actx, master, voice(), actx.currentTime); };
+const chime = () => { if (!S.sound || !audio()) return; SND.chime++; chimeAt(actx, master, voice(), actx.currentTime); };
 // 다가가는 흐름 전체를 들려주는 순서 (초)
-const PREVIEW = [0, 1.0, 1.85, 2.55, 3.1, 3.5, 3.8, 4.02, 4.2];
+const PREVIEW = [0, 0.7, 1.3, 1.8, 2.2, 2.5, 2.74, 2.93, 3.07, 3.19];
 function schedulePreview(a, dest, kind, t) {
-  PREVIEW.forEach((d, i) => strike(a, dest, kind, kind === 'drop' ? dropNote(1 - i / PREVIEW.length) : VOICE_F[kind], t + d, i < 5 ? 1 : 0.5));
-  chimeAt(a, dest, kind, t + 4.6);
-  const gap = kind === 'drop' ? 0.2 : 0.13;
-  for (let k = 0; k < 8; k++) strike(a, dest, kind, kind === 'drop' ? 880 : VOICE_F[kind], t + 5.8 + k * gap, 0.3, kind === 'drop' ? 0.55 : 0.8);
+  PREVIEW.forEach((d, i) => strike(a, dest, kind, VOICE_F[kind], t + d, i < 5 ? 1 : 0.4, i < 5 ? 1 : 0.85));
+  chimeAt(a, dest, kind, t + 3.5);
 }
 function previewSound(kind = voice()) { if (!audio()) return; schedulePreview(actx, master, kind, actx.currentTime + 0.05); }
 async function renderPreview(kind) {   // 테스트·파일 저장용 오프라인 렌더
@@ -282,13 +278,12 @@ async function renderPreview(kind) {   // 테스트·파일 저장용 오프라�
 const BEEP_START = 45;   // 이 각도보다 멀면 조용, 안으로 들어오면 띠… 시작
 function proximitySound(sep, half, alt) {
   if (!S.sound || alt <= 0 || sep >= BEEP_START) { st.chimed = false; return; }
-  const now = performance.now();
-  if (sep <= half && !st.chimed) { chime(); st.chimed = true; st.lastPip = now + 900; return; }   // 시야에 들어오면 띠링
-  if (sep > half * 1.4) st.chimed = false;
-  const t = Math.max(0, Math.min(1, sep / BEEP_START)), inView = sep <= half;
-  let interval = 120 + Math.pow(t, 1.3) * 1080;        // 멀면 약 1.2초, 가까울수록 빨라짐
-  if (voice() === 'drop') interval = inView ? 220 : Math.max(170, interval);   // 별방울은 덜 거슬리게
-  if (now - st.lastPip > interval) { pip(interval, t, inView); st.lastPip = now; }
+  if (sep <= half) { if (!st.chimed) { chime(); st.chimed = true; } return; }   // 시야 안: 띠링 한 번, 그다음은 조용
+  if (st.chimed && sep <= half * 1.4) return;                                   // 시야 경계에서 흔들려도 다시 울리지 않음
+  st.chimed = false;
+  const now = performance.now(), t = Math.max(0, Math.min(1, sep / BEEP_START));
+  const interval = 110 + Math.pow(t, 1.3) * 600;       // 멀면 약 0.7초, 가까울수록 0.11초까지 빨라짐
+  if (now - st.lastPip > interval) { pip(interval); st.lastPip = now; }
 }
 // ---------- 싱크 ----------
 function addSync(o) {
@@ -574,7 +569,7 @@ function renderSet() {
     <div class="set"><label><input type="radio" name="mount" value="back" ${S.mount === 'back' ? 'checked' : ''}> 세워서 (후면 카메라 → 대물렌즈)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="free" ${S.mount === 'free' ? 'checked' : ''}> 어댑터 등 아무 각도 (싱크 2회로 자동 결정)</label></div>
     ${c('mirror', '좌우 반전 (아이피스 상과 비교할 때만)')}
-    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 울리고, 시야에 들어오면 띠리링)')}
+    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 톡톡, 시야에 들어오면 띠리링 한 번)')}
     <div class="set"><span>소리 크기</span><input type="range" min="0.1" max="1" step="0.1" data-k="vol" value="${S.vol}"></div>
     <div class="set"><span>소리 종류</span><span></span></div>
     ${VOICES.map(([k, n]) => `<div class="set"><label><input type="radio" name="voice" value="${k}" ${voice() === k ? 'checked' : ''}> ${n}</label><button class="chip" data-hear="${k}">듣기</button></div>`).join('')}
