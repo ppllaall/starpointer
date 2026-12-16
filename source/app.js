@@ -1,4 +1,5 @@
 {
+const APP_VERSION = '12-16 v13 (톡톡 음 고정)';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -587,7 +588,8 @@ function renderSet() {
     <p><b>4. 찾기</b> — 천체를 고르면 아래에 돌릴 방향이 나와요. 시야에 들어오면 소리가 나요. 저배율로 중앙에 맞춘 뒤 고배율로 바꾸세요.</p>
     <p><b>5. 화면 회전 잠금</b> — 제어 센터에서 세로 고정을 켜 두세요.</p>
     <p style="color:var(--warn)"><b>태양</b> — 전용 필터 없이 절대 보지 마세요. 경통이 태양 15° 안으로 가면 경고가 떠요.</p>
-    <p style="color:var(--sub);font-size:13px">별·별자리·메시에 데이터: d3-celestial (BSD 라이선스). 위치 계산은 astropy와 비교해 수 분각 이내로 검증.</p>`;
+    <p style="color:var(--sub);font-size:13px">별·별자리·메시에 데이터: d3-celestial (BSD 라이선스). 위치 계산은 astropy와 비교해 수 분각 이내로 검증.</p>
+    <p style="color:var(--sub);font-size:13px">앱 버전: ${APP_VERSION}</p>`;
 }
 $('#setBody').addEventListener('input', e => {
   const t = e.target;
