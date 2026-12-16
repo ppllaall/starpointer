@@ -1,5 +1,5 @@
 {
-const APP_VERSION = '12-17 v17 (싱크 별 확대·지도 탭)';
+const APP_VERSION = '12-17 v18 (천체 정보)';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -87,6 +87,7 @@ function computeSky() {
     if (b.id === 'moon') { const h = Astro.altAz(v); v = Astro.enu(Astro.topoAlt(h.alt, p.dist), h.az); }
     st.bodies[b.id] = { e: Astro.refract(v) };
   }
+  st.moonIllum = (1 - V.dot(V.norm(st.bodyRaw.moon.equ), V.norm(st.bodyRaw.sun.equ))) / 2;
 }
 
 // ---------- 센서 ----------
@@ -664,8 +665,8 @@ function updateClock() {
 }
 
 // ---------- 모달 ----------
-function choose(title, body, opts) {   // opts: [[라벨, 동작], ...]
-  $('#mT').textContent = title; $('#mP').textContent = body;
+function choose(title, body, opts, html = false) {   // opts: [[라벨, 동작], ...]
+  $('#mT').textContent = title; if (html) $('#mP').innerHTML = body; else $('#mP').textContent = body;
   const acts = $('#modal .acts'); acts.innerHTML = '';
   opts.forEach(([label, fn], i) => { const bt = document.createElement('button'); bt.textContent = label; if (i === 0) bt.className = 'main';
     bt.onclick = () => { $('#modal').hidden = true; restoreModal(); fn(); }; acts.appendChild(bt); });
@@ -924,9 +925,99 @@ $('#bFind').onclick = () => setFov(Math.max(4, widestFov() * 5));
 $('#bSet').onclick = () => { renderSet(); openSheet('shSet'); };
 $('#bTour').onclick = () => { renderTour(); openSheet('shTour'); };
 $('#gclose').onclick = () => { st.target = null; st.tourOn = false; };
+$('#gname').onclick = () => { if (st.target) showInfo(st.target, true); };
 $('#gsync').onclick = () => { const o = st.target; if (!o) return;
   ask(`${dispName(o)}로 싱크`, '아이피스로 보면서 목표를 정확히 중앙에 맞춘 뒤 누르세요. 다음 목표부터 더 정확해져요.', '지금 시야 정중앙에 있어요', () => addSync(o)); };
 $('#sunOk').onclick = () => { st.sunOK = true; };
+
+// ---------- 천체 정보 ----------
+const CON_KO = DATA.cons.map(c => c[2]);
+const TYPE_DESC = {
+  '산개성단': '같은 가스 구름에서 함께 태어난 젊은 별 수십~수백 개가 느슨하게 모인 성단이에요.',
+  '구상성단': '수십만 개의 아주 오래된 별이 공처럼 빽빽하게 모인 성단이에요. 우리 은하 둘레를 돌고 있어요.',
+  '행성상성운': '태양 같은 별이 일생의 마지막에 바깥 가스를 벗겨내 만든 껍질이에요. 행성과는 관계없어요.',
+  '발광성운': '새 별이 태어나는 가스 구름이 근처 뜨거운 별의 빛을 받아 스스로 빛나는 성운이에요.',
+  '반사성운': '먼지 구름이 근처 별빛을 반사해서 푸르스름하게 보이는 성운이에요.',
+  '초신성 잔해': '무거운 별이 초신성으로 폭발한 뒤 퍼져 나가는 잔해예요.',
+  '나선은하': '우리 은하 밖에 있는 또 다른 은하로, 나선팔을 가진 원반 모양이에요. 수천억 개의 별이 모여 있어요.',
+  '타원은하': '우리 은하 밖의 은하로, 나선팔 없이 둥글거나 길쭉한 모양이에요. 주로 늙은 별로 이루어져 있어요.',
+  '불규칙은하': '우리 은하 밖의 은하로, 일정한 모양이 없어요.',
+  '별무리': '서로 관계는 없지만 하늘에서 모여 보이는 별 무리예요.',
+};
+const BODY_DESC = {
+  sun: '태양계의 중심 별이에요. 전용 태양 필터 없이 망원경·파인더로 절대 보면 안 돼요.',
+  moon: '지구의 위성이에요. 명암 경계선 근처의 크레이터와 산맥이 그림자 때문에 가장 입체적으로 보여요.',
+  mercury: '태양에 가장 가까운 행성이에요. 해 뜨기 전이나 해 진 직후 낮은 하늘에서만 잠깐 보이고, 작은 위상이 보여요.',
+  venus: '가장 밝게 빛나는 행성이에요. 두꺼운 구름 때문에 무늬는 안 보이지만 달처럼 차고 기우는 위상이 보여요.',
+  mars: '붉은 행성이에요. 지구에 가까워지는 시기에 크게 보이고, 극관과 어두운 무늬가 보일 수 있어요.',
+  jupiter: '태양계에서 가장 큰 행성이에요. 90mm로 구름 띠와 갈릴레이 위성 4개(이오·유로파·가니메데·칼리스토)가 보여요.',
+  saturn: '고리를 가진 행성이에요. 90mm로 고리와 가장 큰 위성 타이탄이 보여요.',
+  uranus: '청록빛의 작은 원반으로 보이는 얼음 거대 행성이에요.',
+  neptune: '태양계에서 가장 바깥 행성이에요. 90mm로는 푸른빛 별처럼 보여요.',
+};
+const hms = ra => { const t = Math.round(ra / 15 * 600), hh = Math.floor(t / 600) % 24, m = (t % 600) / 10; return `${hh}h ${m.toFixed(1)}m`; };
+const dms = dec => { const sg = dec < 0 ? '−' : '+', t = Math.round(Math.abs(dec) * 60), d = Math.floor(t / 60), m = t % 60; return `${sg}${d}° ${String(m).padStart(2, '0')}′`; };
+function starColorDesc(bv) {
+  if (bv < 0) return '청백색 — 아주 뜨거운 별';
+  if (bv < 0.3) return '흰색 — 뜨거운 별';
+  if (bv < 0.6) return '노란빛 흰색';
+  if (bv < 1.0) return '노란색 — 태양과 비슷한 온도';
+  if (bv < 1.5) return '주황색 — 태양보다 차가운 별';
+  return '붉은 주황색 — 차갑고 큰 거성인 경우가 많아요';
+}
+function seeIn90(mag, sizeArcmin) {
+  if (mag <= 5) return '쉽게 보여요';
+  if (mag <= 7) return sizeArcmin > 20 ? '보여요 — 넓게 퍼져 있어 어두운 하늘에서 더 좋아요' : '잘 보여요';
+  if (mag <= 8.5) return '보이지만 희미해요 — 어두운 하늘이 좋아요';
+  if (mag <= 9.5) return '어려워요 — 아주 어두운 하늘에서 눈을 옆으로 돌려 보세요';
+  return '90mm로는 매우 어려워요';
+}
+function objInfo(o) {
+  const v = objENU(o), h = v ? Astro.altAz(v) : null, rows = [], tip = TIP[o.id];
+  let title = dispName(o), sub = '', desc = '';
+  const pos = h ? (h.alt < 0 ? `지평선 아래 (고도 ${fmt(h.alt)}°)` : `고도 ${fmt(h.alt)}° · ${compass(h.az)} ${Math.round(h.az)}°`) : '';
+  if (o.kind === 'star') {
+    const a = DATA.stars[o.star], con = a[8] >= 0 ? CON_KO[a[8]] : '';
+    sub = [a[7] ? a[7] : '', con].filter(Boolean).join(' · ');
+    if (a[5] && a[6] && a[6] !== a[5]) title = `${a[5]} (${a[6]})`;
+    rows.push(['밝기', `${fmt(a[2])}등급${o.star < 30 ? ` · 밤하늘에서 ${o.star + 1}번째로 밝은 별` : ''}`]);
+    rows.push(['색', starColorDesc(a[3])]);
+    rows.push(['목록 번호', [`HIP ${a[4]}`, a[9] ? `HD ${a[9]}` : ''].filter(Boolean).join(' · ')]);
+    rows.push(['적경·적위 (J2000)', `${hms(a[0])} · ${dms(a[1])}`]);
+    desc = tip ? tip[1] + ` (추천 ${tip[2]})` : (a[2] <= 2 ? '맨눈으로도 쉽게 보이는 밝은 별이라 싱크용으로 좋아요.' : '');
+  } else if (o.kind === 'dso') {
+    const d = DATA.dsos[o.dso], con = d[9] >= 0 ? CON_KO[d[9]] : '', size = parseFloat(String(d[8]).split('x')[0]) || 0;
+    title = /^M\d/.test(d[0]) ? `${d[0]} ${d[3] || d[4]}` : d[3];
+    sub = [/^M\d/.test(d[0]) ? d[1] : '', d[2] && d[2] !== d[3] ? d[2] : '', d[4], con].filter(Boolean).join(' · ');
+    desc = TYPE_DESC[d[4]] || '';
+    rows.push(['밝기', `${fmt(d[7])}등급`]);
+    if (d[8]) rows.push(['크기', `${d[8]}′ (보름달은 약 30′)`]);
+    rows.push(['90mm로 보기', seeIn90(d[7], size)]);
+    rows.push(['추천 아이피스', tip ? tip[2] : (size >= 15 ? '25mm (저배율)' : '25mm로 찾고 10mm로 확대')]);
+    rows.push(['적경·적위 (J2000)', `${hms(d[5])} · ${dms(d[6])}`]);
+    if (tip) desc += ' ' + tip[1] + '.';
+  } else if (o.kind === 'body') {
+    desc = BODY_DESC[o.body] || ''; sub = '태양계';
+    const raw = st.bodyRaw && st.bodyRaw[o.body];
+    if (o.body === 'moon') {
+      rows.push(['위상', `${Math.round((st.moonIllum || 0) * 100)}% 밝음`]);
+      if (raw) rows.push(['지구에서 거리', `약 ${Math.round(raw.dist * 6378).toLocaleString()} km`]);
+    } else if (raw) {
+      const km = raw.dist * 1.496e8;
+      rows.push(['지구에서 거리', `${fmt(raw.dist, 2)} AU (약 ${km >= 1e8 ? fmt(km / 1e8, 2) + '억' : Math.round(km / 1e4).toLocaleString() + '만'} km)`]);
+      if (o.body !== 'sun' && st.bodies.sun) rows.push(['태양과 떨어진 각도', `${Math.round(V.angle(v, st.bodies.sun.e))}°`]);
+    }
+    if (tip) rows.push(['추천 아이피스', tip[2]]);
+  } else if (o.kind === 'con') {
+    sub = o.en; desc = '별자리 중심 위치예요.';
+  }
+  if (pos) rows.unshift(['지금 위치', pos]);
+  return { title, sub, desc, rows };
+}
+function infoHTML(inf) {
+  return (inf.sub ? `<div class="isub">${esc(inf.sub)}</div>` : '') + (inf.desc ? `<p class="idesc">${esc(inf.desc)}</p>` : '') +
+    `<dl class="irows">${inf.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+}
 
 // ---------- 지도에서 천체 누르기 ----------
 function pickAt(x, y) {
@@ -942,12 +1033,13 @@ function pickAt(x, y) {
   return best && best.o;
 }
 function onTap(x, y) {
-  const o = pickAt(x, y); if (!o) return;
-  const v = objENU(o), h = v ? Astro.altAz(v) : null;
-  const info = [o.detail, h ? `고도 ${fmt(h.alt)}° · ${compass(h.az)} ${Math.round(h.az)}°` : ''].filter(Boolean).join(' · ');
-  const opts = [['목표로 설정', () => setTarget(o)]];
+  const o = pickAt(x, y); if (!o) return; showInfo(o);
+}
+function showInfo(o, isTarget = false) {
+  const inf = objInfo(o);
+  const opts = isTarget ? [] : [['목표로 설정', () => setTarget(o)]];
   if (o.kind !== 'con' && !(o.kind === 'body' && o.body === 'sun')) opts.push(['이 천체로 싱크 (시야 정중앙에 맞췄을 때)', () => { if (!addSync(o)) ask('싱크할 수 없어요', '센서 신호가 없어요. 센서로 시작했는지 확인하세요.', '확인', () => {}); }]);
-  choose(dispName(o), info, opts);
+  choose(inf.title, infoHTML(inf), opts, true);
 }
 
 // ---------- 제스처 (둘러보기 모드 드래그, 두 손가락 확대) ----------
@@ -983,5 +1075,5 @@ if (location.protocol !== 'https:' && !/^(localhost|127\.)/.test(location.hostna
 let framed = false; try { framed = window.top !== window.self; } catch (e) { framed = true; }
 if (framed) { $('#startNote').textContent = 'Claude 미리보기 안에서는 동작 센서와 GPS가 막혀 있어서 "센서 없이 둘러보기"만 돼요. 실제 관측은 GitHub Pages 주소로 여세요.'; $('#goSensor').hidden = true; }
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__sp = { draw: () => draw(), st, S, OBJS, BYID, setTarget, addSync, onOrient, computeSky, objENU, renderPreview };
+window.__sp = { showInfo, draw: () => draw(), st, S, OBJS, BYID, setTarget, addSync, onOrient, computeSky, objENU, renderPreview };
 }
