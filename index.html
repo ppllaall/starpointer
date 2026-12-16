@@ -355,7 +355,7 @@ const compass = az => COMPASS[Math.floor((Astro.norm360(az) + 22.5) / 45) % 8];
 
 // ---------- 설정 ----------
 const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 10, a: 52, on: true }], mount: 'top', mirror: false,
-  red: true, cons: true, labels: true, mag: 5.5, sound: true, vol: 0.7, voice: 'radar', manual: false, lat: 37.5665, lon: 126.978 };
+  red: true, cons: true, labels: true, mag: 5.5, sound: true, vol: 0.6, voice: 'drop', manual: false, lat: 37.5665, lon: 126.978 };
 let S = { ...DEF };
 try { const raw = localStorage.getItem('sp.settings.v1'); if (raw) S = { ...DEF, ...JSON.parse(raw) }; } catch (e) {}
 const save = () => { try { localStorage.setItem('sp.settings.v1', JSON.stringify(S)); } catch (e) {} };
@@ -476,8 +476,8 @@ async function keepAwake() { try { if (navigator.wakeLock && document.visibility
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
 // ---------- 소리: 실제 악기처럼 때리는 소리(배음 + 타격 잡음 + 약한 방 울림) ----------
-const VOICES = [['radar', '후진 레이더 삐삐 (1130Hz 삼각파)'], ['vess', '하이브리드 후진 외부음풍 (우웅 우웅, 흉내)'], ['car', '주차 경고음풍 (뚜뚜뚜, 흉내)'], ['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
-const VOICE_F = { radar: 1130, vess: 500, car: 830, marimba: 440, wood: 820, bell: 660, custom: 1 };
+const VOICES = [['drop', '별방울 (추천: 가까울수록 음이 올라감)'], ['radar', '후진 레이더 삐삐 (1130Hz 삼각파)'], ['vess', '하이브리드 후진 외부음풍 (우웅 우웅, 흉내)'], ['car', '주차 경고음풍 (뚜뚜뚜, 흉내)'], ['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
+const VOICE_F = { drop: 440, radar: 1130, vess: 500, car: 830, marimba: 440, wood: 820, bell: 660, custom: 1 };
 // 사용자 소리 파일: IndexedDB에 원본 저장, 재생용 AudioBuffer는 메모리에
 let customRaw = null, customBuf = null;
 function idb(mode, fn) {
@@ -540,6 +540,11 @@ function noiseHit(a, dest, t0, freq, q, peak, dur) {
 // len: 울림 길이 배율(빠르게 반복할 때 짧게), vel: 세기
 function strike(a, dest, kind, f, t0, len = 1, vel = 1) {
   if (kind === 'custom') { if (playSample(a, dest, t0, len, vel, f)) return; kind = 'marimba'; f = VOICE_F.marimba; }
+  if (kind === 'drop') {   // 칼림바처럼 부드럽게 퉁기는 소리
+    partial(a, dest, f, t0, 0.5 * vel, 0.08 + 0.3 * len); partial(a, dest, f * 2, t0, 0.07 * vel, 0.05 + 0.1 * len);
+    partial(a, dest, f * 4.2, t0, 0.025 * vel, 0.04); noiseHit(a, dest, t0, 3000, 1, 0.025 * vel, 0.005);
+    return;
+  }
   if (kind === 'radar') {   // 일반 후진 경고음: 1130Hz 삼각파 삐-
     const o = a.createOscillator(), g = a.createGain(), hold = 0.04 + 0.12 * Math.min(1, len);
     o.type = 'triangle'; o.frequency.value = f;
@@ -586,6 +591,8 @@ function strike(a, dest, kind, f, t0, len = 1, vel = 1) {
     partial(a, dest, f * 9.2, t0, 0.04 * vel, 0.03 * len); noiseHit(a, dest, t0, 2200, 1.4, 0.14 * vel, 0.012);
   }
 }
+const DROP_NOTES = [440, 523.25, 587.33, 659.25, 783.99, 880];
+const dropNote = t => DROP_NOTES[Math.max(0, Math.min(5, Math.floor((1 - t) * 6)))];   // t: 0(가까움)~1(멂)
 let actx = null, master = null;
 function audio() {
   try {
@@ -595,10 +602,12 @@ function audio() {
     return actx;
   } catch (e) { return null; }
 }
-const voice = () => VOICE_F[S.voice] ? S.voice : 'radar';
-const pip = (iv = 1000) => { if (!S.sound || !audio()) return;
-  strike(actx, master, voice(), VOICE_F[voice()], actx.currentTime, Math.max(0.3, Math.min(1, iv / 600)), iv < 300 ? 0.8 : 1); };
+const voice = () => VOICE_F[S.voice] ? S.voice : 'drop';
+const pip = (iv = 1000, t = 1, inView = false) => { if (!S.sound || !audio()) return;
+  const k = voice(), f = k === 'drop' ? (inView ? 880 : dropNote(t)) : VOICE_F[k];
+  strike(actx, master, k, f, actx.currentTime, Math.max(0.3, Math.min(1, iv / 600)), k === 'drop' && inView ? 0.55 : (iv < 300 ? 0.8 : 1)); };
 function chimeAt(a, dest, kind, t) {
+  if (kind === 'drop') { [880, 1108.73, 1318.51].forEach((f, i) => strike(a, dest, 'drop', f, t + i * 0.09, 2.2, 0.9)); return; }
   if (kind === 'custom' && customBuf) { strike(a, dest, kind, 1.26, t, 2, 1); strike(a, dest, kind, 1.68, t + 0.16, 2.6, 1); return; }
   const f = VOICE_F[kind === 'custom' ? 'marimba' : kind]; const k = kind === 'custom' ? 'marimba' : kind;
   strike(a, dest, k, f * 1.5, t, 2, 1); strike(a, dest, k, f * 2.25, t + 0.13, 2.6, 1); }
@@ -606,9 +615,10 @@ const chime = () => { if (!S.sound || !audio()) return; chimeAt(actx, master, vo
 // 다가가는 흐름 전체를 들려주는 순서 (초)
 const PREVIEW = [0, 1.0, 1.85, 2.55, 3.1, 3.5, 3.8, 4.02, 4.2];
 function schedulePreview(a, dest, kind, t) {
-  PREVIEW.forEach((d, i) => strike(a, dest, kind, VOICE_F[kind], t + d, i < 5 ? 1 : 0.5));
+  PREVIEW.forEach((d, i) => strike(a, dest, kind, kind === 'drop' ? dropNote(1 - i / PREVIEW.length) : VOICE_F[kind], t + d, i < 5 ? 1 : 0.5));
   chimeAt(a, dest, kind, t + 4.6);
-  for (let k = 0; k < 8; k++) strike(a, dest, kind, VOICE_F[kind], t + 5.8 + k * 0.13, 0.3, 0.8);
+  const gap = kind === 'drop' ? 0.2 : 0.13;
+  for (let k = 0; k < 8; k++) strike(a, dest, kind, kind === 'drop' ? 880 : VOICE_F[kind], t + 5.8 + k * gap, 0.3, kind === 'drop' ? 0.55 : 0.8);
 }
 function previewSound(kind = voice()) { if (!audio()) return; schedulePreview(actx, master, kind, actx.currentTime + 0.05); }
 async function renderPreview(kind) {   // 테스트·파일 저장용 오프라인 렌더
@@ -622,9 +632,10 @@ function proximitySound(sep, half, alt) {
   const now = performance.now();
   if (sep <= half && !st.chimed) { chime(); st.chimed = true; st.lastPip = now + 900; return; }   // 시야에 들어오면 띠링
   if (sep > half * 1.4) st.chimed = false;
-  const t = Math.max(0, Math.min(1, sep / BEEP_START));
-  const interval = 120 + Math.pow(t, 1.3) * 1080;      // 멀면 약 1.2초, 가까울수록 빨라져 시야 안에선 둥둥둥둥
-  if (now - st.lastPip > interval) { pip(interval); st.lastPip = now; }
+  const t = Math.max(0, Math.min(1, sep / BEEP_START)), inView = sep <= half;
+  let interval = 120 + Math.pow(t, 1.3) * 1080;        // 멀면 약 1.2초, 가까울수록 빨라짐
+  if (voice() === 'drop') interval = inView ? 220 : Math.max(170, interval);   // 별방울은 덜 거슬리게
+  if (now - st.lastPip > interval) { pip(interval, t, inView); st.lastPip = now; }
 }
 // ---------- 싱크 ----------
 function addSync(o) {
@@ -910,7 +921,7 @@ function renderSet() {
     <div class="set"><label><input type="radio" name="mount" value="back" ${S.mount === 'back' ? 'checked' : ''}> 세워서 (후면 카메라 → 대물렌즈)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="free" ${S.mount === 'free' ? 'checked' : ''}> 어댑터 등 아무 각도 (싱크 2회로 자동 결정)</label></div>
     ${c('mirror', '좌우 반전 (아이피스 상과 비교할 때만)')}
-    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 톡…톡톡, 시야에 들어오면 띠링)')}
+    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 울리고, 시야에 들어오면 띠리링)')}
     <div class="set"><span>소리 크기</span><input type="range" min="0.1" max="1" step="0.1" data-k="vol" value="${S.vol}"></div>
     <div class="set"><span>소리 종류</span><span></span></div>
     ${VOICES.map(([k, n]) => `<div class="set"><label><input type="radio" name="voice" value="${k}" ${voice() === k ? 'checked' : ''}> ${n}</label><button class="chip" data-hear="${k}">듣기</button></div>`).join('')}
