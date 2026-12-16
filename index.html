@@ -134,7 +134,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
   <div class="sh"><h2>싱크 (정렬)</h2><button data-close>닫기</button></div>
   <div class="sb">
     <p>1. 아래에서 아는 밝은 별을 고르고<br>2. 저배율 아이피스로 그 별을 시야 정중앙에 맞춘 뒤<br>3. 확인을 누르세요.</p>
-    <p style="color:var(--sub);font-size:14px">서로 멀리 떨어진 별(90° 이상)로 2~3번 하면 가장 정확해요. 어댑터(아무 각도) 모드는 최소 2번이 필요해요.</p>
+    <p style="color:var(--sub);font-size:14px">서로 멀리 떨어진 별(90° 이상)로 2~3번 하면 가장 정확해요. 지도에서 별을 직접 눌러도 싱크할 수 있어요.</p>
     <div id="syncInfo"></div>
     <h3>지금 보이는 밝은 별 (가까운 순)</h3>
     <div id="syncList"></div>
@@ -359,7 +359,7 @@ function orientationMatrix(alpha, beta, gamma) {
 if (typeof module !== 'undefined') module.exports = { D2R, R2D, V, M, Astro, ELEMENTS, BODIES, helio, moonPos, bodyPos, Sync, orientationMatrix };
 </script>
 <script>{
-const APP_VERSION = '12-17 v16 (그래픽 + 자오선)';
+const APP_VERSION = '12-17 v17 (싱크 별 확대·지도 탭)';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -386,7 +386,7 @@ const STARS = DATA.stars.map(a => ({ j: Astro.vecRaDec(a[0], a[1]), mag: a[2], b
 const OBJS = [];
 for (const b of BODIES) OBJS.push({ id: 'body-' + b.id, kind: 'body', body: b.id, ko: b.ko, en: b.en, mag: b.mag, detail: b.id === 'sun' ? '태양 필터 필수' : '' });
 DATA.stars.forEach((a, i) => {
-  if (a[5] || a[6] || a[2] < 3) OBJS.push({ id: 'HIP' + a[4], kind: 'star', ko: a[5] || '', en: a[6] || a[7] || '', mag: a[2], star: i,
+  if (a[5] || a[6] || a[2] <= 3.5) OBJS.push({ id: 'HIP' + a[4], kind: 'star', ko: a[5] || '', en: a[6] || a[7] || '', mag: a[2], star: i,
     detail: (a[7] ? a[7] + ' · ' : '') + fmt(a[2]) + '등급' });
 });
 const DSOS = DATA.dsos.map(d => ({ id: d[0], j: Astro.vecRaDec(d[5], d[6]), e: [0, 0, 1] }));
@@ -1024,6 +1024,15 @@ function updateClock() {
 }
 
 // ---------- 모달 ----------
+function choose(title, body, opts) {   // opts: [[라벨, 동작], ...]
+  $('#mT').textContent = title; $('#mP').textContent = body;
+  const acts = $('#modal .acts'); acts.innerHTML = '';
+  opts.forEach(([label, fn], i) => { const bt = document.createElement('button'); bt.textContent = label; if (i === 0) bt.className = 'main';
+    bt.onclick = () => { $('#modal').hidden = true; restoreModal(); fn(); }; acts.appendChild(bt); });
+  const no = document.createElement('button'); no.textContent = '취소'; no.onclick = () => { $('#modal').hidden = true; restoreModal(); }; acts.appendChild(no);
+  $('#modal').hidden = false;
+}
+function restoreModal() { $('#modal .acts').innerHTML = '<button class="main" id="mOk"></button><button id="mNo">취소</button>'; }
 function ask(title, body, ok, onOk) {
   $('#mT').textContent = title; $('#mP').textContent = body; $('#mOk').textContent = ok;
   $('#modal').hidden = false;
@@ -1079,7 +1088,7 @@ function renderSync() {
     ? `<p class="num"><b>싱크 ${st.syncs.length}회</b>${st.sol.rms != null ? ` · 평균 오차 ${fmt(st.sol.rms, 2)}°` : ''} · 방위 보정 ${st.sol.b >= 0 ? '+' : ''}${fmt(st.sol.b)}°</p><p style="color:var(--sub);font-size:14px">${esc(st.syncs.map(s => s.name).join(' → '))}</p><button class="btn danger" id="syncReset">싱크 초기화</button>`
     : '<p><b>아직 싱크 안 됨</b></p>')
     + (usingSensor() ? '' : '<p style="color:var(--warn)">센서가 켜져 있어야 싱크할 수 있어요.</p>');
-  const cands = OBJS.filter(o => (o.kind === 'star' && o.mag <= 2.2 && o.ko) || (o.kind === 'body' && o.body !== 'sun'))
+  const cands = OBJS.filter(o => (o.kind === 'star' && o.mag <= 3.5) || (o.kind === 'body' && o.body !== 'sun'))
     .map(o => ({ o, v: objENU(o) })).filter(r => r.v && Astro.altAz(r.v).alt > 8)
     .map(r => ({ ...r, d: V.angle(C, r.v) })).sort((a, b) => a.d - b.d);
   $('#syncList').innerHTML = cands.map(r => { const h = Astro.altAz(r.v);
@@ -1279,9 +1288,32 @@ $('#gsync').onclick = () => { const o = st.target; if (!o) return;
   ask(`${dispName(o)}로 싱크`, '아이피스로 보면서 목표를 정확히 중앙에 맞춘 뒤 누르세요. 다음 목표부터 더 정확해져요.', '지금 시야 정중앙에 있어요', () => addSync(o)); };
 $('#sunOk').onclick = () => { st.sunOK = true; };
 
+// ---------- 지도에서 천체 누르기 ----------
+function pickAt(x, y) {
+  const pr = makeProj(center(), st.fov, W, Hh); let best = null;
+  const consider = (o, e, bonus = 0) => { if (!e || hidden(e)) return; const q = pr.p(e); if (!q) return;
+    const d = Math.hypot(q[0] - x, q[1] - y) - bonus; if (d < 30 && (!best || d < best.d)) best = { o, d }; };
+  for (const b of BODIES) consider(BYID['body-' + b.id], st.bodies[b.id] && st.bodies[b.id].e, 6);
+  const lim = Math.min(8, S.mag + Math.max(0, (60 - st.fov) / 60) * 2.2);
+  STARS.forEach((s2, i) => { if (s2.mag > lim) return; const a = DATA.stars[i];
+    const o = BYID['HIP' + a[4]] || { id: 'HIP' + a[4], kind: 'star', star: i, ko: '', en: a[7] || ('HIP ' + a[4]), mag: a[2], detail: (a[7] ? a[7] + ' · ' : '') + fmt(a[2]) + '등급' };
+    consider(o, s2.e, Math.max(0, 3 - s2.mag)); });
+  DSOS.forEach((d, i) => consider(BYID[d.id], d.e, 2));
+  return best && best.o;
+}
+function onTap(x, y) {
+  const o = pickAt(x, y); if (!o) return;
+  const v = objENU(o), h = v ? Astro.altAz(v) : null;
+  const info = [o.detail, h ? `고도 ${fmt(h.alt)}° · ${compass(h.az)} ${Math.round(h.az)}°` : ''].filter(Boolean).join(' · ');
+  const opts = [['목표로 설정', () => setTarget(o)]];
+  if (o.kind !== 'con' && !(o.kind === 'body' && o.body === 'sun')) opts.push(['이 천체로 싱크 (시야 정중앙에 맞췄을 때)', () => { if (!addSync(o)) ask('싱크할 수 없어요', '센서 신호가 없어요. 센서로 시작했는지 확인하세요.', '확인', () => {}); }]);
+  choose(dispName(o), info, opts);
+}
+
 // ---------- 제스처 (둘러보기 모드 드래그, 두 손가락 확대) ----------
 const ptrs = new Map(); let pinch = null, drag = null;
-cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+let tapStart = null;
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); tapStart = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
   if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), fov: st.fov }; drag = null; }
   else if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, alt: st.manual.alt, az: st.manual.az }; });
 cv.addEventListener('pointermove', e => { if (!ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, [e.clientX, e.clientY]);
@@ -1289,7 +1321,12 @@ cv.addEventListener('pointermove', e => { if (!ptrs.has(e.pointerId)) return; pt
   else if (drag && !usingSensor()) { const dpp = st.fov / Math.max(W, 1); let dx = e.clientX - drag.x; if (S.mirror) dx = -dx;
     const cosA = Math.max(0.2, Math.cos(drag.alt * D2R));
     st.manual = { alt: Math.max(-30, Math.min(90, drag.alt + (e.clientY - drag.y) * dpp)), az: Astro.norm360(drag.az - dx * dpp / cosA) }; } });
-const up = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (!ptrs.size) drag = null; };
+const up = e => {
+  if (e.type === 'pointerup' && tapStart && ptrs.size === 1 && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 8 && performance.now() - tapStart.t < 400) {
+    if (!usingSensor() && drag) st.manual = { alt: drag.alt, az: drag.az };
+    onTap(e.clientX, e.clientY);
+  }
+  ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (!ptrs.size) { drag = null; tapStart = null; } };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 document.addEventListener('gesturestart', e => e.preventDefault());
 
