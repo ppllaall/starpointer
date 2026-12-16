@@ -128,8 +128,43 @@ async function keepAwake() { try { if (navigator.wakeLock && document.visibility
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
 // ---------- 소리: 실제 악기처럼 때리는 소리(배음 + 타격 잡음 + 약한 방 울림) ----------
-const VOICES = [['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)']];
-const VOICE_F = { marimba: 440, wood: 820, bell: 660 };
+const VOICES = [['marimba', '마림바 (나무 건반 톡톡)'], ['wood', '우드블록 (똑똑)'], ['bell', '작은 종 (딩딩)'], ['custom', '내 소리 파일 (녹음한 후진음 등)']];
+const VOICE_F = { marimba: 440, wood: 820, bell: 660, custom: 1 };
+// 사용자 소리 파일: IndexedDB에 원본 저장, 재생용 AudioBuffer는 메모리에
+let customRaw = null, customBuf = null;
+function idb(mode, fn) {
+  return new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open('byeolgil', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => { const tx = r.result.transaction('kv', mode), q = fn(tx.objectStore('kv')); tx.oncomplete = () => res(q && q.result); tx.onerror = () => rej(tx.error); };
+      r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+}
+// 앞쪽 무음을 자르고 최대 1.2초, 끝은 부드럽게 줄임
+function trimBuffer(a, src) {
+  const ch = src.getChannelData(0); let peak = 0;
+  for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+  let st0 = 0; while (st0 < ch.length && Math.abs(ch[st0]) < peak * 0.03) st0++;
+  const n = Math.max(1, Math.min(ch.length - st0, Math.floor(src.sampleRate * 1.2)));
+  const out = a.createBuffer(1, n, src.sampleRate), d = out.getChannelData(0), fade = Math.floor(src.sampleRate * 0.03);
+  for (let i = 0; i < n; i++) { let v = 0; for (let c = 0; c < src.numberOfChannels; c++) v += src.getChannelData(c)[st0 + i]; d[i] = v / src.numberOfChannels / (peak || 1) * 0.8 * (i > n - fade ? (n - i) / fade : 1); }
+  return out;
+}
+async function decodeCustom() {
+  if (!customRaw || !actx) return;
+  try { customBuf = trimBuffer(actx, await actx.decodeAudioData(customRaw.slice(0))); } catch (e) { customBuf = null; noteMsg = '소리 파일을 읽을 수 없어요 (mp3·m4a·wav를 써주세요)'; setTimeout(() => { noteMsg = ''; }, 5000); }
+}
+idb('readonly', o => o.get('customSound')).then(v => { if (v) { customRaw = v; decodeCustom(); } }).catch(() => {});
+function playSample(a, dest, t0, len, vel, rate = 1) {
+  if (!customBuf) return false;
+  const src = a.createBufferSource(), g = a.createGain(), dur = Math.min(customBuf.duration / rate, 0.12 + 0.6 * len);
+  src.buffer = customBuf; src.playbackRate.value = rate;
+  g.gain.setValueAtTime(vel, t0); g.gain.setValueAtTime(vel, t0 + dur * 0.8); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(g); g.connect(dest); src.start(t0); src.stop(t0 + dur + 0.02);
+  return true;
+}
 function makeIR(a) {
   const len = Math.floor(a.sampleRate * 1.3), ir = a.createBuffer(2, len, a.sampleRate);
   for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.5); }
@@ -156,6 +191,7 @@ function noiseHit(a, dest, t0, freq, q, peak, dur) {
 }
 // len: 울림 길이 배율(빠르게 반복할 때 짧게), vel: 세기
 function strike(a, dest, kind, f, t0, len = 1, vel = 1) {
+  if (kind === 'custom') { if (playSample(a, dest, t0, len, vel, f)) return; kind = 'marimba'; f = VOICE_F.marimba; }
   if (kind === 'wood') {
     partial(a, dest, f, t0, 0.5 * vel, 0.05 * len + 0.03); partial(a, dest, f * 1.52, t0, 0.22 * vel, 0.03 * len + 0.02);
     noiseHit(a, dest, t0, f * 1.4, 5, 0.7 * vel, 0.018);
@@ -170,7 +206,7 @@ function strike(a, dest, kind, f, t0, len = 1, vel = 1) {
 let actx = null, master = null;
 function audio() {
   try {
-    if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); master = actx.createGain(); master.connect(buildChain(actx)); }
+    if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); master = actx.createGain(); master.connect(buildChain(actx)); decodeCustom(); }
     master.gain.value = S.vol;
     if (actx.state === 'suspended') actx.resume();
     return actx;
@@ -179,7 +215,10 @@ function audio() {
 const voice = () => VOICE_F[S.voice] ? S.voice : 'marimba';
 const pip = (iv = 1000) => { if (!S.sound || !audio()) return;
   strike(actx, master, voice(), VOICE_F[voice()], actx.currentTime, Math.max(0.3, Math.min(1, iv / 600)), iv < 300 ? 0.8 : 1); };
-function chimeAt(a, dest, kind, t) { const f = VOICE_F[kind]; strike(a, dest, kind, f * 1.5, t, 2, 1); strike(a, dest, kind, f * 2.25, t + 0.13, 2.6, 1); }
+function chimeAt(a, dest, kind, t) {
+  if (kind === 'custom' && customBuf) { strike(a, dest, kind, 1.26, t, 2, 1); strike(a, dest, kind, 1.68, t + 0.16, 2.6, 1); return; }
+  const f = VOICE_F[kind === 'custom' ? 'marimba' : kind]; const k = kind === 'custom' ? 'marimba' : kind;
+  strike(a, dest, k, f * 1.5, t, 2, 1); strike(a, dest, k, f * 2.25, t + 0.13, 2.6, 1); }
 const chime = () => { if (!S.sound || !audio()) return; chimeAt(actx, master, voice(), actx.currentTime); };
 // 다가가는 흐름 전체를 들려주는 순서 (초)
 const PREVIEW = [0, 1.0, 1.85, 2.55, 3.1, 3.5, 3.8, 4.02, 4.2];
@@ -492,6 +531,8 @@ function renderSet() {
     <div class="set"><span>소리 크기</span><input type="range" min="0.1" max="1" step="0.1" data-k="vol" value="${S.vol}"></div>
     <div class="set"><span>소리 종류</span><span></span></div>
     ${VOICES.map(([k, n]) => `<div class="set"><label><input type="radio" name="voice" value="${k}" ${voice() === k ? 'checked' : ''}> ${n}</label><button class="chip" data-hear="${k}">듣기</button></div>`).join('')}
+    <div class="set"><span style="font-size:14px;color:var(--sub)">${customRaw ? '내 소리 파일 저장됨' : '아직 넣은 소리 파일 없음'}</span><label class="chip" style="display:inline-flex;align-items:center">파일 고르기<input type="file" id="sndFile" accept="audio/*" hidden></label></div>
+    <p style="color:var(--sub);font-size:13px">차 후진음을 폰으로 녹음하거나(음성 메모 앱) 받은 파일을 고르세요. 한 번 울리는 소리 하나만 짧게 잘라 넣으면 가장 좋아요. 시야에 들어오면 같은 소리가 높은 음으로 두 번 울려요.</p>
     <p style="color:var(--sub);font-size:13px">아이폰 무음 스위치가 켜져 있으면 안 들릴 수 있어요.</p>
     <div class="set"><span>별 등급 한계 <b class="num" id="magv">${fmt(S.mag)}</b></span><input type="range" min="3" max="6.5" step="0.5" data-k="mag" value="${S.mag}"></div>
     <h3>위치</h3>${c('manual', '위치 직접 입력')}${n('lat', '위도')}${n('lon', '경도')}
@@ -522,7 +563,12 @@ $('#setBody').addEventListener('input', e => {
   else if (t.name === 'voice') { S.voice = t.value; previewSound(t.value); }
   save();
 });
-$('#setBody').addEventListener('change', e => { if (e.target.dataset.ep || ['focal', 'aperture'].includes(e.target.dataset.k)) renderSet(); });
+$('#setBody').addEventListener('change', async e => {
+  if (e.target.id === 'sndFile' && e.target.files[0]) {
+    customRaw = await e.target.files[0].arrayBuffer();
+    try { await idb('readwrite', o => o.put(customRaw, 'customSound')); } catch (err) {}
+    S.voice = 'custom'; save(); audio(); await decodeCustom(); renderSet(); if (customBuf) previewSound('custom'); return;
+  } if (e.target.dataset.ep || ['focal', 'aperture'].includes(e.target.dataset.k)) renderSet(); });
 $('#setBody').addEventListener('click', e => {
   if (e.target.id === 'epAdd') { S.eps.push({ f: 20, a: 52, on: true }); save(); renderSet(); }
   const h = e.target.closest('[data-hear]'); if (h) previewSound(h.dataset.hear);
