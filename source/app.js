@@ -11,6 +11,7 @@ const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 1
 let S = { ...DEF };
 try { const raw = localStorage.getItem('sp.settings.v1'); if (raw) S = { ...DEF, ...JSON.parse(raw) }; } catch (e) {}
 const save = () => { try { localStorage.setItem('sp.settings.v1', JSON.stringify(S)); } catch (e) {} };
+if ((S.sv || 0) < 2) { S.voice = 'drop'; S.sv = 2; save(); }   // 기본 소리를 별방울로 맞춤
 const tDefault = () => S.mount === 'top' ? [0, 1, 0] : [0, 0, -1];
 const isFree = () => S.mount === 'free';
 const trueFov = ep => ep.a / (S.focal / ep.f);
