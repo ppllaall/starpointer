@@ -167,4 +167,60 @@ function orientationMatrix(alpha, beta, gamma) {
           [-cX * sY, sX, cX * cY]];
 }
 
-if (typeof module !== 'undefined') module.exports = { D2R, R2D, V, M, Astro, ELEMENTS, BODIES, helio, moonPos, bodyPos, Sync, orientationMatrix };
+// 목성 갈릴레이 위성 (Meeus, Astronomical Algorithms 44장 저정밀법). X: 서쪽(+), Y: 북쪽(+), 단위: 목성 적도 반지름
+function jupiterMoons(jd) {
+  const d = jd - 2451545.0, s = x => Math.sin(x * D2R), c = x => Math.cos(x * D2R);
+  const Vv = 172.74 + 0.00111588 * d, Mm = 357.529 + 0.9856003 * d;
+  const N = 20.020 + 0.0830853 * d + 0.329 * s(Vv), J = 66.115 + 0.9025179 * d - 0.329 * s(Vv);
+  const A = 1.915 * s(Mm) + 0.020 * s(2 * Mm), B = 5.555 * s(N) + 0.168 * s(2 * N), K = J + A - B;
+  const R = 1.00014 - 0.01671 * c(Mm) - 0.00014 * c(2 * Mm), r = 5.20872 - 0.25208 * c(N) - 0.00611 * c(2 * N);
+  const Dl = Math.sqrt(r * r + R * R - 2 * r * R * c(K)), psi = Math.asin(R / Dl * s(K)) * R2D;
+  const lam = 34.35 + 0.083091 * d + 0.329 * s(Vv) + B, Ds = 3.12 * s(lam + 42.8);
+  const De = Ds - 2.22 * s(psi) * c(lam + 22) - 1.30 * (r - Dl) / Dl * s(lam - 100.5);
+  const t = d - Dl / 173;
+  let u1 = 163.8069 + 203.4058646 * t + psi - B, u2 = 358.4140 + 101.2916335 * t + psi - B;
+  let u3 = 5.7176 + 50.2345180 * t + psi - B, u4 = 224.8092 + 21.4879800 * t + psi - B;
+  const G = 331.18 + 50.310482 * t, H = 87.45 + 21.569231 * t;
+  const c1 = 0.473 * s(2 * (u1 - u2)), c2 = 1.065 * s(2 * (u2 - u3)), c3 = 0.165 * s(G), c4 = 0.843 * s(H);
+  const r1 = 5.9057 - 0.0244 * c(2 * (u1 - u2)), r2 = 9.3966 - 0.0882 * c(2 * (u2 - u3)), r3 = 14.9883 - 0.0216 * c(G), r4 = 26.3627 - 0.1939 * c(H);
+  u1 += c1; u2 += c2; u3 += c3; u4 += c4;
+  return [['이오', r1, u1], ['유로파', r2, u2], ['가니메데', r3, u3], ['칼리스토', r4, u4]]
+    .map(([name, rr, u]) => ({ name, X: rr * s(u), Y: -rr * c(u) * s(De), behind: c(u) < 0 }));
+}
+
+// 고도 함수: 시각(ms) → 기하학적 고도(도). 달은 관측자 시차 반영
+function altitudeFn(target, lat, lon) {
+  return ms => {
+    const jd = Astro.jd(ms), H = Astro.equToENU(Astro.norm360(Astro.gmst(jd) + lon), lat);
+    let v;
+    if (target.body) {
+      const p = bodyPos(target.body, jd); v = M.mv(H, p.equ);
+      if (target.body === 'moon') return Astro.topoAlt(Math.asin(Math.max(-1, Math.min(1, v[2]))) * R2D, p.dist);
+    } else v = M.mv(M.mm(H, Astro.precession(jd)), target.j);
+    return Math.asin(Math.max(-1, Math.min(1, v[2]))) * R2D;
+  };
+}
+// h0를 지나는 순간들 (up: 떠오름)
+function crossings(f, h0, t0, t1, stepMin = 10) {
+  const out = [], step = stepMin * 60000; let ta = t0, fa = f(ta) - h0;
+  for (let tb = t0 + step; tb <= t1 + 1; tb += step) {
+    const fb = f(tb) - h0;
+    if ((fa < 0) !== (fb < 0)) {
+      let lo = ta, hi = tb, flo = fa;
+      for (let k = 0; k < 22; k++) { const mid = (lo + hi) / 2, fm = f(mid) - h0; if ((fm < 0) === (flo < 0)) { lo = mid; flo = fm; } else hi = mid; }
+      out.push({ t: (lo + hi) / 2, up: fa < 0 });
+    }
+    ta = tb; fa = fb;
+  }
+  return out;
+}
+// 구간 안에서 가장 높이 뜨는 순간
+function culmination(f, t0, t1, stepMin = 10) {
+  const step = stepMin * 60000; let best = t0, bv = -999;
+  for (let t = t0; t <= t1; t += step) { const v = f(t); if (v > bv) { bv = v; best = t; } }
+  let lo = Math.max(t0, best - step), hi = Math.min(t1, best + step);
+  for (let k = 0; k < 40; k++) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (f(m1) < f(m2)) lo = m1; else hi = m2; }
+  const t = (lo + hi) / 2; return { t, alt: f(t) };
+}
+
+if (typeof module !== 'undefined') module.exports = { D2R, R2D, V, M, Astro, ELEMENTS, BODIES, helio, moonPos, bodyPos, Sync, orientationMatrix, jupiterMoons, altitudeFn, crossings, culmination };

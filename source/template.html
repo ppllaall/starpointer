@@ -57,7 +57,38 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .tourbar[hidden]{display:none}
 .tourbar .main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .badge{font-size:11px;border:1px solid var(--sub);border-radius:6px;padding:0 5px;color:var(--sub);font-weight:600}
-#bar button{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:52px;justify-content:center;font-size:11px;color:var(--ink)}
+#bar button{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:52px;justify-content:center;font-size:11px;color:var(--ink);white-space:nowrap;letter-spacing:-.4px}
+#bar button.on{color:var(--tgt)}
+#ghop.on{background:var(--tgt);color:#000;border-color:var(--tgt)}
+.hops{margin:0 0 12px;padding-left:22px;font-size:14px;color:var(--ink)}
+.hops li{margin:4px 0}
+:root{--tl-day:#6ea8e8;--tl-civ:#3d5f9e;--tl-nau:#243a6b;--tl-ast:#16224a;--tl-night:#070b18}
+body.red{--tl-day:#7a1a12;--tl-civ:#5a120c;--tl-nau:#3c0b07;--tl-ast:#250604;--tl-night:#0c0201}
+.tonight{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;margin:4px 0 14px}
+.tnh{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px}
+.tnh span{font-size:13px;color:var(--sub)}
+.tbar{position:relative;display:flex;height:18px;border-radius:6px;overflow:hidden}
+.tbar i{flex:1;position:relative}
+.tbar i u{position:absolute;left:0;right:0;bottom:0;height:4px;background:#e8e2c0}
+body.red .tbar i u{background:#ff6a4a}
+.tbar em{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--tgt)}
+.tlab{display:flex;justify-content:space-between;font-size:11px;color:var(--sub);margin:3px 0 8px}
+.tnr{display:flex;justify-content:space-between;gap:10px;font-size:14px;padding:4px 0;border-top:1px solid var(--line)}
+.tnr span{color:var(--sub)}
+.tleg{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--sub);margin-top:8px}
+.tleg i{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:-1px;margin-right:3px}
+.tleg u{display:inline-block;width:12px;height:4px;background:#e8e2c0;vertical-align:2px;margin-right:3px}
+.altg{width:100%;height:auto;display:block;margin:4px 0 12px}
+.altg .gn{fill:var(--tl-night);opacity:.9}
+.altg .gl{fill:none;stroke:var(--tgt);stroke-width:2}
+.altg .g0{stroke:var(--sub);stroke-width:1}
+.altg .gg,.jdg .gg{stroke:var(--line);stroke-width:1}
+.altg .gnow{stroke:var(--acc);stroke-width:1.5;stroke-dasharray:3 2}
+.gt{fill:var(--sub);font-size:9px}
+.jdg{width:100%;height:auto;display:block;margin:2px 0 8px}
+.jdg .jp{fill:#e9d8b6}
+.jdg .jm{fill:var(--ink)}
+body.red .jdg .jp{fill:#b3261c}
 #bar svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 </style>
 <canvas id="sky"></canvas>
@@ -78,7 +109,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
     <div id="guide" class="panel" hidden>
       <div class="t"><span class="name" id="gname"></span><button class="x" id="gclose" aria-label="목표 해제">×</button></div>
       <div class="dir num" id="gdir"></div>
-      <div class="st"><span class="zone" id="gzone"></span><button class="chip" id="gsync" hidden>이 천체로 싱크</button></div>
+      <div class="st"><span class="zone" id="gzone"></span><span style="display:flex;gap:6px"><button class="chip" id="ghop">별 호핑</button><button class="chip" id="gsync" hidden>이 천체로 싱크</button></span></div>
       <div class="gtip" id="gtip"></div>
       <div class="tourbar" id="tbar" hidden><button class="chip" id="tPrev">◀ 이전</button><span id="tPos" class="num"></span><button class="chip main" id="tNext">봤어요 ✓ 다음 ▶</button></div>
     </div>
@@ -88,7 +119,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
       <button id="bIn"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 10.5h6M10.5 7.5v6"/></svg>확대</button>
       <button id="bOut"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 10.5h6"/></svg>축소</button>
       <button id="bTour"><svg viewBox="0 0 24 24"><path d="M4 18c3-6 6-1 9-7s4-5 7-7"/><circle cx="4" cy="18" r="1.6"/><circle cx="13" cy="11" r="1.6"/><circle cx="20" cy="4" r="1.6"/></svg>투어</button>
-      <button id="bFind"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="1.5"/></svg>저배율</button>
+      <button id="bFind"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="1.5"/></svg><span id="bFindL">아이피스</span></button>
       <button id="bSet"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>설정</button>
     </nav>
   </div>
@@ -141,7 +172,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
   </div>
 </section>
 <section class="sheet" id="shTour" hidden>
-  <div class="sh"><h2>오늘 밤 투어</h2><button data-close>닫기</button></div>
+  <div class="sh"><h2>오늘 밤</h2><button data-close>닫기</button></div>
   <div class="sb"><div id="tourHead"></div><h3>90mm로 볼 만한 대상</h3><div id="tourList"></div></div>
 </section>
 <section class="sheet" id="shSet" hidden>

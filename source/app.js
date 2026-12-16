@@ -1,5 +1,5 @@
 {
-const APP_VERSION = '12-17 v18 (천체 정보)';
+const APP_VERSION = '12-17 v19 (오늘 밤·격자·목성 위성·아이피스 보기·별 호핑)';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -8,7 +8,7 @@ const compass = az => COMPASS[Math.floor((Astro.norm360(az) + 22.5) / 45) % 8];
 
 // ---------- 설정 ----------
 const DEF = { focal: 600, aperture: 90, eps: [{ f: 25, a: 52, on: true }, { f: 10, a: 52, on: true }], mount: 'top', mirror: false,
-  red: true, cons: true, meridian: true, labels: true, mag: 6.5, sound: true, vol: 0.6, voice: 'drop', manual: false, lat: 37.5665, lon: 126.978 };
+  red: true, cons: true, meridian: true, gridAltAz: false, gridEq: false, equator: false, ecliptic: false, epMirror: true, hopFov: 5, labels: true, mag: 6.5, sound: true, vol: 0.6, voice: 'drop', manual: false, lat: 37.5665, lon: 126.978 };
 let S = { ...DEF };
 try { const raw = localStorage.getItem('sp.settings.v1'); if (raw) S = { ...DEF, ...JSON.parse(raw) }; } catch (e) {}
 const save = () => { try { localStorage.setItem('sp.settings.v1', JSON.stringify(S)); } catch (e) {} };
@@ -48,7 +48,7 @@ const FAINT = (() => { const bin = atob(DATA.faint), n = bin.length / 6 | 0, j =
 const st = { lat: S.lat, lon: S.lon, locSrc: '기본값(서울)', gps: null, J2E: null, H: null, bodies: {}, bodyT: 0,
   sensorOn: false, lastEvt: 0, compass: false, absolute: false, offset: null, R: null, syncs: [], sol: null,
   tube: [0, 1, 0], smooth: null, manual: { alt: 35, az: 180 }, fov: 40, target: null, sunOK: false, zone: 0,
-  chimed: false, lastPip: 0, tour: null, tourOn: false };
+  chimed: false, lastPip: 0, tour: null, tourOn: false, ep: -1, epPrevFov: 40, hopOn: false, hop: null };
 st.sol = { b: 0, t: tDefault(), rms: null };
 
 function objENU(o) {
@@ -325,7 +325,7 @@ function makeProj(center, fov, w, h) {
   const scale = (w / 2) / (2 * Math.tan(Math.max(0.5, fov) / 2 * D2R / 2));
   const diag = Math.hypot(w, h) / 2;
   const cosLim = Math.cos(Math.min(2 * Math.atan(diag / scale / 2) * 1.05, Math.PI * 0.9));
-  const mir = S.mirror ? -1 : 1;
+  const mir = mirrorNow() ? -1 : 1;
   return {
     c, u, r, scale, cx: w / 2, cy: h / 2,
     p(v) { const d = V.dot(v, c); if (d < cosLim) return null; const k = 2 / (1 + d);
@@ -366,7 +366,7 @@ const bgCv = document.createElement('canvas'), bgCtx = bgCv.getContext('2d');
 let bgKey = '', bgImg = null, bgTime = 0;
 function drawBackground(pr) {
   const bw = Math.ceil(W / 3), bh = Math.ceil(Hh / 3);
-  const key = [bw, bh, pr.c.map(v => v.toFixed(4)).join(), st.fov.toFixed(2), S.red, S.mirror, MW ? 1 : 0].join('|');
+  const key = [bw, bh, pr.c.map(v => v.toFixed(4)).join(), st.fov.toFixed(2), S.red, mirrorNow(), MW ? 1 : 0].join('|');
   const now = performance.now();
   if (key !== bgKey || now - bgTime > (clock.speed === 1 ? 3000 : 120)) {
     bgKey = key; bgTime = now;
@@ -377,7 +377,7 @@ function drawBackground(pr) {
     const moonE = st.bodies.moon ? st.bodies.moon.e : [0, 0, -1], moonUp = moonE[2] > 0 ? Math.min(1, moonE[2] * 3) * (st.moonIllum || 0) : 0;
     const mwK = Math.max(0, Math.min(1, (-sunAlt - 10) / 8)) * (1 - 0.65 * moonUp) * 0.42;
     st.gnd = sunAlt > 0 ? [40, 50, 36] : sunAlt > -12 ? [8 + (sunAlt + 12) * 2.6, 10 + (sunAlt + 12) * 3.3, 9 + (sunAlt + 12) * 2.25] : [7, 9, 8];
-    const J = st.J2E, mir = S.mirror ? -1 : 1, C = pr.c, R = pr.r, U = pr.u, sx = W / bw, sy = Hh / bh;
+    const J = st.J2E, mir = mirrorNow() ? -1 : 1, C = pr.c, R = pr.r, U = pr.u, sx = W / bw, sy = Hh / bh;
     let o = 0;
     for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++, o += 4) {
       const X = mir * ((i + 0.5) * sx - pr.cx) / pr.scale, Y = (pr.cy - (j + 0.5) * sy) / pr.scale, rho = Math.hypot(X, Y);
@@ -408,9 +408,58 @@ function drawBackground(pr) {
   ctx.drawImage(bgCv, 0, 0, W, Hh);
 }
 
+// ---------- 격자선 ----------
+const niceStep = (x, opts) => opts.find(v => v >= x) || opts[opts.length - 1];
+function strokeCurve(pr, vecs) {
+  let prev = null;
+  for (const v of vecs) { const q = pr.p(v); if (q && prev && Math.abs(q[0] - prev[0]) + Math.abs(q[1] - prev[1]) < W * 0.6) ctx.lineTo(q[0], q[1]); else if (q) ctx.moveTo(q[0], q[1]); prev = q; }
+}
+function gridLabel(pr, v, text, color) { const q = pr.p(v); if (q && onScr(q, -12) && !hidden(v)) { ctx.fillStyle = color; ctx.fillText(text, q[0] + 3, q[1] - 3); } }
+function drawGrids(pr) {
+  const fine = Math.min(2, st.fov / 40), C = center(), ch = Astro.altAz(C);
+  ctx.save(); ctx.lineWidth = 0.8; ctx.font = '10px -apple-system,sans-serif'; ctx.textAlign = 'left';
+  const red = S.red;
+  if (S.gridAltAz) {
+    const col = red ? 'rgba(200,60,40,.45)' : 'rgba(140,200,140,.38)', lab = red ? 'rgba(255,90,70,.8)' : 'rgba(170,225,170,.85)';
+    const sa = niceStep(st.fov / 6, [1, 2, 5, 10, 15, 30]), sz = niceStep(st.fov / 5, [1, 2, 5, 10, 15, 30, 45]);
+    ctx.strokeStyle = col; ctx.beginPath();
+    for (let a = sa; a < 90; a += sa) { const vs = []; for (let z = 0; z <= 360; z += fine) vs.push(Astro.enu(a, z)); strokeCurve(pr, vs); }
+    for (let z = 0; z < 360; z += sz) { const vs = []; for (let a = 0; a <= 90; a += fine) vs.push(Astro.enu(a, z)); strokeCurve(pr, vs); }
+    ctx.stroke();
+    for (let a = sa; a < 90; a += sa) gridLabel(pr, Astro.enu(a, ch.az), `${a}°`, lab);
+    for (let z = 0; z < 360; z += sz) gridLabel(pr, Astro.enu(Math.max(2, Math.min(80, ch.alt)), z), `${z}°`, lab);
+  }
+  if (S.gridEq || S.equator) {
+    const col = red ? 'rgba(220,70,50,.42)' : 'rgba(110,160,255,.38)', lab = red ? 'rgba(255,100,80,.8)' : 'rgba(150,190,255,.9)';
+    const eqv = (ra, dec) => M.mv(st.H, Astro.vecRaDec(ra, dec));
+    const cj = M.mv(M.t(st.H), C), cra = Astro.norm360(Math.atan2(cj[1], cj[0]) * R2D), cdec = Math.asin(Math.max(-1, Math.min(1, cj[2]))) * R2D;
+    if (S.gridEq) {
+      const sd = niceStep(st.fov / 6, [1, 2, 5, 10, 15, 30]), sr = niceStep(st.fov / 5 / 15, [1 / 6, 0.5, 1, 2, 3]) * 15;
+      ctx.strokeStyle = col; ctx.beginPath();
+      for (let d = -90 + sd; d < 90; d += sd) { if (Math.abs(d) < 1e-6 && S.equator) continue; const vs = []; for (let r = 0; r <= 360; r += fine) vs.push(eqv(r, d)); strokeCurve(pr, vs); }
+      for (let r = 0; r < 360; r += sr) { const vs = []; for (let d = -89; d <= 89; d += fine) vs.push(eqv(r, d)); strokeCurve(pr, vs); }
+      ctx.stroke();
+      for (let d = -90 + sd; d < 90; d += sd) gridLabel(pr, eqv(cra, d), `${d > 0 ? '+' : ''}${d}°`, lab);
+      for (let r = 0; r < 360; r += sr) { const h = r / 15, hh = Math.floor(h + 1e-6), mm = Math.round((h - hh) * 60); gridLabel(pr, eqv(r, Math.max(-80, Math.min(80, cdec))), mm ? `${hh}h${mm}m` : `${hh}h`, lab); }
+    }
+    if (S.equator) { ctx.strokeStyle = red ? 'rgba(255,80,60,.7)' : 'rgba(120,170,255,.75)'; ctx.lineWidth = 1.3; ctx.beginPath();
+      const vs = []; for (let r = 0; r <= 360; r += fine) vs.push(eqv(r, 0)); strokeCurve(pr, vs); ctx.stroke(); ctx.lineWidth = 0.8;
+      gridLabel(pr, eqv(cra, 0), '천구 적도', lab); }
+  }
+  if (S.ecliptic) {
+    const T = (Astro.jd(simNow()) - 2451545) / 36525, eps = (23.4393 - 0.013 * T) * D2R;
+    ctx.strokeStyle = red ? 'rgba(255,120,60,.7)' : 'rgba(255,200,90,.7)'; ctx.lineWidth = 1.3; ctx.beginPath();
+    const ev = l => { const x = Math.cos(l * D2R), y = Math.sin(l * D2R); return M.mv(st.H, [x, y * Math.cos(eps), y * Math.sin(eps)]); };
+    const vs = []; for (let l = 0; l <= 360; l += fine) vs.push(ev(l)); strokeCurve(pr, vs); ctx.stroke();
+    let best = null; for (let l = 0; l < 360; l += 5) { const v = ev(l), q = pr.p(v); if (q && onScr(q, -20) && (!best || Math.abs(q[1] - Hh * 0.45) < best[0])) best = [Math.abs(q[1] - Hh * 0.45), v]; }
+    if (best) gridLabel(pr, best[1], '황도', red ? 'rgba(255,140,80,.9)' : 'rgba(255,210,110,.95)');
+  }
+  ctx.restore();
+}
+
 // 땅: 화면 열마다 하늘/땅 경계를 찾아 선명하게 채움
 function invDir(pr, x, y) {
-  const X = (S.mirror ? -1 : 1) * (x - pr.cx) / pr.scale, Y = (pr.cy - y) / pr.scale, rho = Math.hypot(X, Y);
+  const X = (mirrorNow() ? -1 : 1) * (x - pr.cx) / pr.scale, Y = (pr.cy - y) / pr.scale, rho = Math.hypot(X, Y);
   if (rho < 1e-9) return pr.c;
   const c = 2 * Math.atan(rho / 2), cs = Math.cos(c), sn = Math.sin(c) / rho, C = pr.c, R = pr.r, U = pr.u;
   return [cs * C[0] + sn * (X * R[0] + Y * U[0]), cs * C[1] + sn * (X * R[1] + Y * U[1]), cs * C[2] + sn * (X * R[2] + Y * U[2])];
@@ -482,6 +531,8 @@ function starColor(bv, b, P) {
   else if (t < 1) { r = 255; g = 240 - (t - 0.5) * 80; bl = 215 - (t - 0.5) * 150; } else { r = 255; g = 200 - (t - 1) * 60; bl = 140 - (t - 1) * 70; }
   return `rgba(${r | 0},${g | 0},${Math.max(0, bl) | 0},${b})`;
 }
+const mirrorNow = () => st.ep >= 0 ? S.epMirror : S.mirror;
+const epList = () => S.eps.filter(e => e.on).sort((a, b) => b.f - a.f);
 const usingSensor = () => st.sensorOn && performance.now() - st.lastEvt < 2000;
 const center = () => usingSensor() ? st.tube : Astro.enu(st.manual.alt, st.manual.az);
 const onScr = (p, m = 0) => p && p[0] >= -m && p[1] >= -m && p[0] <= W + m && p[1] <= Hh + m;
@@ -494,7 +545,7 @@ function draw() {
   const sunAltNow = st.bodies.sun ? Math.asin(st.bodies.sun.e[2]) * R2D : -90;
   const starFade = sunAltNow > -3 ? 0.3 : sunAltNow > -12 ? lerp(1, 0.3, (sunAltNow + 12) / 9) : 1;
   // 별자리 선
-  if (S.cons) {
+  if (S.cons && st.ep < 0) {
     ctx.strokeStyle = P.con; ctx.lineWidth = 0.8; ctx.globalAlpha = 0.75; ctx.beginPath();
     for (const c of CONS) for (const seg of c.segs) {
       let prev = null;
@@ -508,8 +559,10 @@ function draw() {
       for (const c of CONS) { if (c.e[2] < 0.03) continue; const q = pr.p(c.e); if (onScr(q)) ctx.fillText(c.ko, q[0], q[1]); }
     }
   }
+  // 격자선
+  if (st.ep < 0) drawGrids(pr);
   // 자오선: 북 → 천정 → 남
-  if (S.meridian) {
+  if (S.meridian && st.ep < 0) {
     ctx.save(); ctx.strokeStyle = S.red ? 'rgba(255,70,50,.55)' : 'rgba(120,200,255,.55)'; ctx.lineWidth = 1; ctx.setLineDash([6, 5]); ctx.beginPath();
     let prev = null, lab = null;
     for (let k = 0; k <= 180; k += 0.5) {
@@ -522,7 +575,7 @@ function draw() {
     if (lab && S.labels) { ctx.font = '11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = S.red ? 'rgba(255,70,50,.75)' : 'rgba(140,210,255,.8)'; ctx.fillText('자오선', lab[0] + 5, lab[1]); }
   }
   // 별
-  const lim = Math.min(8, S.mag + Math.max(0, (60 - st.fov) / 60) * 2.2);
+  const lim = st.ep >= 0 ? 8 : Math.min(8, S.mag + Math.max(0, (60 - st.fov) / 60) * 2.2);
   const labLim = st.fov > 60 ? 1.6 : st.fov > 25 ? 2.4 : 3.3, zk = Math.max(0.85, Math.min(1.7, Math.pow(60 / st.fov, 0.22)));
   let labels = 0;
   // 어두운 별: 작은 점
@@ -546,7 +599,7 @@ function draw() {
     const size = Math.max(3, Math.min(56, 3.4 * Math.pow(flux, 0.33) * zk));
     const a = Math.max(0.2, Math.min(1, 0.3 + 0.7 * Math.pow(flux, 0.35))) * starFade;
     ctx.globalAlpha = a; ctx.drawImage(sprite(bvRGB(bvKey(s.bv))), q[0] - size / 2, q[1] - size / 2, size, size); ctx.globalAlpha = 1;
-    if (S.labels && s.label && s.mag <= labLim && labels < 45) { ctx.fillStyle = P.sub; ctx.fillText(s.label, q[0] + Math.max(5, size * 0.22) + 2, q[1]); labels++; }
+    if (S.labels && st.ep < 0 && s.label && s.mag <= labLim && labels < 45) { ctx.fillStyle = P.sub; ctx.fillText(s.label, q[0] + Math.max(5, size * 0.22) + 2, q[1]); labels++; }
   }
   // 메시에
   if (st.fov <= 100) {
@@ -563,13 +616,22 @@ function draw() {
     else { ctx.fillStyle = b.id === 'sun' ? (S.red ? P.ink : '#ffd23a') : P.tgt; ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, 7); ctx.fill(); }
     ctx.fillStyle = P.tgt; ctx.fillText(b.ko, q[0] + r + 4, q[1]);
   }
+  if (st.fov <= 8) { const jm = jupiterMoonVecs(); if (jm && !hidden(st.bodies.jupiter.e)) {
+    const jq = pr.p(st.bodies.jupiter.e);
+    if (jq && onScr(jq, 200)) {
+      const rpx = Math.max(4.5, pr.rad(jm.rj * R2D)); ctx.fillStyle = S.red ? P.sub : '#e9d8b6'; ctx.beginPath(); ctx.arc(jq[0], jq[1], rpx, 0, 7); ctx.fill();
+      ctx.font = '11px -apple-system,sans-serif'; ctx.textAlign = 'center';
+      jm.list.forEach((m, i) => { if (m.behind && Math.abs(m.X) < 1) return; const q = pr.p(m.e); if (!q) return;
+        ctx.fillStyle = S.red ? P.ink : '#f2f0ff'; ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, 7); ctx.fill();
+        if (st.fov <= 3) { ctx.fillStyle = S.red ? P.sub : 'rgba(220,225,255,.85)'; ctx.fillText(m.name, q[0], q[1] + (i % 2 ? 12 : -9)); } });
+    } } }
   drawGround(pr);
   ctx.font = '700 13px -apple-system,sans-serif'; ctx.fillStyle = S.red ? P.sub : 'rgba(230,235,250,.75)'; ctx.textAlign = 'center';
   COMPASS.forEach((n, i) => { const q = pr.p(Astro.enu(-3, i * 45)); if (onScr(q)) ctx.fillText(n, q[0], q[1]); });
   // 아이피스 원 + 십자선
   ctx.strokeStyle = P.ink; ctx.fillStyle = P.ink; ctx.lineWidth = 1.2; ctx.textAlign = 'center'; ctx.font = '11px -apple-system,sans-serif';
   ctx.textBaseline = 'bottom';
-  for (const ep of S.eps) { if (!ep.on) continue;
+  for (const ep of S.eps) { if (!ep.on || st.ep >= 0) continue;
     const r = pr.rad(trueFov(ep) / 2); if (r < 4 || r > Math.max(W, Hh)) continue;
     ctx.globalAlpha = 0.8; ctx.beginPath(); ctx.arc(pr.cx, pr.cy, r, 0, 7); ctx.stroke();
     if (r > 22) ctx.fillText(`${ep.f}mm ${Math.round(S.focal / ep.f)}×`, pr.cx, pr.cy - r - 2); ctx.globalAlpha = 1; }
@@ -595,6 +657,76 @@ function draw() {
       ctx.fillText(name, tx - 40 * Math.cos(a), ty - 40 * Math.sin(a));
     }
   }
+  if (st.hopOn && st.hop && st.hop.forId === (st.target && st.target.id)) drawHop(pr, P);
+  if (st.ep >= 0) drawEyepieceMask(pr, P);
+}
+
+function drawEyepieceMask(pr, P) {
+  const ep = epList()[st.ep]; if (!ep) return;
+  const r = pr.rad(trueFov(ep) / 2);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, Hh); ctx.arc(pr.cx, pr.cy, r, 0, Math.PI * 2, true);
+  ctx.fillStyle = 'rgba(0,0,0,.97)'; ctx.fill('evenodd');
+  ctx.strokeStyle = S.red ? 'rgba(255,70,50,.6)' : 'rgba(200,210,235,.45)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(pr.cx, pr.cy, r, 0, 7); ctx.stroke();
+  ctx.fillStyle = S.red ? P.ink : 'rgba(220,228,255,.9)'; ctx.font = '600 14px -apple-system,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText(`${ep.f}mm 아이피스 · ${Math.round(S.focal / ep.f)}배 · 실시야 ${fmt(trueFov(ep), 2)}°`, pr.cx, pr.cy + r + 12);
+  ctx.font = '12px -apple-system,sans-serif'; ctx.fillStyle = S.red ? P.sub : 'rgba(180,190,215,.8)';
+  ctx.fillText(S.epMirror ? '천정미러를 쓴 것처럼 좌우 반전된 모습' : '좌우 반전 없음', pr.cx, pr.cy + r + 32);
+  ctx.textBaseline = 'middle'; ctx.restore();
+}
+
+// ---------- 별 호핑 ----------
+function computeHop(o) {
+  const T = objENU(o); if (!T) return { err: '목표 위치를 알 수 없어요.' };
+  if (Astro.altAz(T).alt < 0) return { err: '목표가 지평선 아래에 있어요.' };
+  const hop = Math.max(1, S.hopFov * 0.85);
+  let A = null;
+  for (let i = 0; i < STARS.length; i++) { const s2 = STARS[i]; if (s2.mag > 3.0) break; if (s2.e[2] < 0.05 || hidden(s2.e)) continue;
+    const d = V.angle(s2.e, T); if (d < 0.2 || d > 45) continue; const sc = d + s2.mag * 2.5; if (!A || sc < A.sc) A = { i, sc, d }; }
+  if (!A) return { err: '근처에 기준으로 쓸 밝은 별(3등급보다 밝은 별)이 없어요.' };
+  const nodes = [A.i], AT = A.d, slack = Math.max(6, AT * 0.3), Ae = STARS[A.i].e;
+  if (AT > hop) for (let i = 0; i < STARS.length; i++) { const s2 = STARS[i]; if (s2.mag > 6.0) break; if (i === A.i || s2.e[2] < 0.02 || hidden(s2.e)) continue;
+    if (V.angle(s2.e, Ae) + V.angle(s2.e, T) <= AT + slack) nodes.push(i); }
+  const n = nodes.length, vec = k => k === n ? T : STARS[nodes[k]].e, magK = k => k === n ? 4 : STARS[nodes[k]].mag;
+  const dist = new Float64Array(n + 1).fill(Infinity), prev = new Int32Array(n + 1).fill(-1), done = new Uint8Array(n + 1); dist[0] = 0;
+  for (;;) {
+    let u = -1, bd = Infinity; for (let k = 0; k <= n; k++) if (!done[k] && dist[k] < bd) { bd = dist[k]; u = k; }
+    if (u < 0 || u === n) break; done[u] = 1;
+    for (let k = 1; k <= n; k++) { if (done[k]) continue; const d = V.angle(vec(u), vec(k)); if (d > hop) continue;
+      const w = d + 0.8 + Math.max(0, magK(k) - 4) * 0.6; if (dist[u] + w < dist[k]) { dist[k] = dist[u] + w; prev[k] = u; } }
+  }
+  if (!isFinite(dist[n])) return { err: `한 번에 ${fmt(hop)}° 안쪽으로 이어지는 별 길을 찾지 못했어요. 설정에서 호핑 시야를 넓혀 보세요.` };
+  const path = []; for (let k = prev[n]; k >= 0; k = prev[k]) path.unshift(nodes[k]);
+  return { forId: o.id, path };
+}
+function hopSteps(h, o) {
+  const pts = h.path.map(i => ({ e: STARS[i].e, i })).concat([{ e: objENU(o), target: true }]);
+  return pts.map((p, k) => {
+    const nm = p.target ? dispName(o) : (() => { const a = DATA.stars[p.i]; return (a[5] || a[6] || a[7] || `HIP ${a[4]}`) + ` (${fmt(a[2])}등급)`; })();
+    if (k === 0) return `${nm}에서 시작 — 저배율 시야 정중앙에 맞추세요`;
+    const a1 = Astro.altAz(pts[k - 1].e), a2 = Astro.altAz(p.e), dz = Astro.wrap180(a2.az - a1.az) * Math.cos(a1.alt * D2R), da = a2.alt - a1.alt;
+    const dir = [Math.abs(dz) >= 0.15 ? `${dz >= 0 ? '오른쪽' : '왼쪽'} ${fmt(Math.abs(dz))}°` : '', Math.abs(da) >= 0.15 ? `${da >= 0 ? '위' : '아래'} ${fmt(Math.abs(da))}°` : ''].filter(Boolean).join(', ');
+    return `${dir || '바로 옆'} → ${p.target ? '🎯 ' : ''}${nm}`;
+  });
+}
+function drawHop(pr, P) {
+  const pts = st.hop.path.map(i => STARS[i].e).concat([objENU(st.target)]);
+  ctx.save(); ctx.strokeStyle = S.red ? 'rgba(255,120,90,.85)' : 'rgba(255,215,90,.85)'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 4]); ctx.beginPath();
+  let prev = null; for (const v of pts) { const q = pr.p(v); if (q && prev) ctx.lineTo(q[0], q[1]); else if (q) ctx.moveTo(q[0], q[1]); prev = q; }
+  ctx.stroke(); ctx.setLineDash([]);
+  ctx.font = '700 11px -apple-system,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  pts.slice(0, -1).forEach((v, k) => { const q = pr.p(v); if (!q || !onScr(q, 10)) return;
+    ctx.fillStyle = S.red ? 'rgba(120,0,0,.9)' : 'rgba(60,45,0,.9)'; ctx.beginPath(); ctx.arc(q[0] + 11, q[1] - 11, 8, 0, 7); ctx.fill();
+    ctx.fillStyle = S.red ? P.ink : '#ffe28a'; ctx.fillText(String(k + 1), q[0] + 11, q[1] - 11); });
+  ctx.restore();
+}
+function toggleHop() {
+  if (!st.target) return;
+  if (st.hopOn) { st.hopOn = false; return; }
+  const h = computeHop(st.target);
+  if (h.err) { ask('별 호핑', h.err, '확인', () => {}); return; }
+  st.hop = h; st.hopOn = true;
+  const steps = hopSteps(h, st.target);
+  choose('별 호핑 경로', `<p class="idesc">밝은 별에서 시작해서 한 번에 ${fmt(S.hopFov * 0.85)}° 안쪽씩 옮겨 가는 길이에요. 지도에 노란 점선과 번호로 표시돼요.</p><ol class="hops">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>`, [['지도에서 보기', () => {}]], true);
 }
 
 // ---------- HUD / 안내 ----------
@@ -640,6 +772,7 @@ function updateHUD() {
       zEl.className = 'zone' + (zone >= 3 ? ' ok' : '');
     }
     $('#gsync').hidden = !(sep < 5 && th.alt > 0 && usingSensor());
+    $('#ghop').classList.toggle('on', st.hopOn); $('#ghop').hidden = th.alt < 0;
     const tb = $('#tbar'); tb.hidden = !st.tourOn;
     const tip = TIP[st.target.id];
     setText($('#gtip'), tip ? `${tip[1]} · 추천 ${tip[2]}` : '');
@@ -687,7 +820,7 @@ function setTarget(o) {
       '태양 필터를 장착했어요', () => { st.sunOK = true; st.target = o; st.zone = 0; st.chimed = false; });
     return;
   }
-  st.target = o; st.zone = 0; st.chimed = false; st.lastPip = 0;
+  st.target = o; st.zone = 0; st.chimed = false; st.lastPip = 0; st.hopOn = false;
   if (!st.tour || st.tour.list[st.tour.i] !== o.id) st.tourOn = false;
 }
 
@@ -758,8 +891,8 @@ function renderSet() {
     <div class="set"><label><input type="radio" name="mount" value="top" ${S.mount === 'top' ? 'checked' : ''}> 폰 윗변 = 경통이 보는 방향 (기본)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="back" ${S.mount === 'back' ? 'checked' : ''}> 세워서 (후면 카메라 → 대물렌즈)</label></div>
     <div class="set"><label><input type="radio" name="mount" value="free" ${S.mount === 'free' ? 'checked' : ''}> 어댑터 등 아무 각도 (싱크 2회로 자동 결정)</label></div>
-    ${c('mirror', '좌우 반전 (아이피스 상과 비교할 때만)')}
-    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('meridian', '자오선 (북-천정-남)')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 톡톡, 시야에 들어오면 띠리링 한 번)')}
+    ${c('mirror', '좌우 반전 (지도 전체)')}${c('epMirror', '아이피스 보기에서 좌우 반전 (천정미러)')}
+    <h3>화면</h3>${c('red', '적색 야간 모드')}${c('cons', '별자리 선')}${c('meridian', '자오선 (북-천정-남)')}${c('gridAltAz', '고도·방위 격자')}${c('gridEq', '적경·적위 격자')}${c('equator', '천구 적도')}${c('ecliptic', '황도')}${c('labels', '이름 표시')}${c('sound', '근접 소리 (45° 안부터 톡톡, 시야에 들어오면 띠리링 한 번)')}
     <div class="set"><span>소리 크기</span><input type="range" min="0.1" max="1" step="0.1" data-k="vol" value="${S.vol}"></div>
     <div class="set"><span>소리 종류</span><span></span></div>
     ${VOICES.map(([k, n]) => `<div class="set"><label><input type="radio" name="voice" value="${k}" ${voice() === k ? 'checked' : ''}> ${n}</label><button class="chip" data-hear="${k}">듣기</button></div>`).join('')}
@@ -767,6 +900,7 @@ function renderSet() {
     <p style="color:var(--sub);font-size:13px">차 후진음을 폰으로 녹음하거나(음성 메모 앱) 받은 파일을 고르세요. 한 번 울리는 소리 하나만 짧게 잘라 넣으면 가장 좋아요. 시야에 들어오면 같은 소리가 높은 음으로 두 번 울려요.</p>
     <p style="color:var(--sub);font-size:13px">아이폰 무음 스위치가 켜져 있으면 안 들릴 수 있어요.</p>
     <div class="set"><span>별 등급 한계 <b class="num" id="magv">${fmt(S.mag)}</b></span><input type="range" min="4" max="8" step="0.5" data-k="mag" value="${S.mag}"></div>
+    <h3>별 호핑</h3>${n('hopFov', '한 번에 옮길 시야 (°) — 파인더 시야 정도')}
     <h3>위치</h3>${c('manual', '위치 직접 입력')}${n('lat', '위도')}${n('lon', '경도')}
     <div class="set"><span>현재 사용 중</span><span class="num" style="color:var(--sub)">${fmt(st.lat, 4)}, ${fmt(st.lon, 4)} · ${esc(st.locSrc)}</span></div>
     <h3>사용 방법</h3>
@@ -884,7 +1018,7 @@ function renderTour() {
   if (moonH.alt > 0) head += `<p style="color:var(--sub);font-size:14px">달이 떠 있어요 (고도 ${Math.round(moonH.alt)}°). 달 가까운 희미한 천체에는 '달빛' 표시가 붙어요.</p>`;
   const seenN = items.filter(r => SEEN[r.id] === today()).length;
   const resume = st.tour && st.tour.list.length ? `<button class="btn" id="tResume">이어서 하기 (${st.tour.i + 1}/${st.tour.list.length})</button> ` : '';
-  $('#tourHead').innerHTML = head + `<p>지금 보이는 추천 대상 <b>${items.length}개</b>, 곧 지는 것(서쪽)부터 순서대로예요.${seenN ? ` 오늘 ${seenN}개 봤어요.` : ''}</p>` +
+  $('#tourHead').innerHTML = tonightHTML() + head + `<p>지금 보이는 추천 대상 <b>${items.length}개</b>, 곧 지는 것(서쪽)부터 순서대로예요.${seenN ? ` 오늘 ${seenN}개 봤어요.` : ''}</p>` +
     `${resume}<button class="btn" id="tStart" style="background:var(--ink);color:var(--bg)">처음부터 투어 시작</button>`;
   $('#tourList').innerHTML = items.map((r, i) => `<button class="row" data-ti="${i}"><span><b>${i + 1}. ${esc(dispName(r.o))}${SEEN[r.id] ? ' <span style="color:var(--good)">✓</span>' : ''}${r.moonClose ? ' <span class="badge">달빛</span>' : ''}</b><small>${esc(r.tip)} · ${esc(r.ep)}</small></span><span class="r num">고도 ${Math.round(r.alt)}°<br><span class="dim">${compass(r.az)}</span></span></button>`).join('')
     || '<p style="color:var(--sub)">지금 높이 떠 있는 추천 대상이 없어요.</p>';
@@ -916,19 +1050,101 @@ $('#timePanel').addEventListener('click', e => {
 });
 
 // ---------- 버튼 ----------
-const setFov = v => { st.fov = Math.max(0.5, Math.min(140, v)); };
+const setFov = v => { st.fov = Math.max(0.3, Math.min(140, v)); if (st.ep >= 0) { st.ep = -1; updateEpBtn(); } };
 $('#bSearch').onclick = () => { $('#q').value = ''; filt = 'tonight'; renderSearch(); openSheet('shSearch'); };
 $('#bSync').onclick = () => { renderSync(); openSheet('shSync'); };
 $('#bIn').onclick = () => setFov(st.fov / 2);
 $('#bOut').onclick = () => setFov(st.fov * 2);
-$('#bFind').onclick = () => setFov(Math.max(4, widestFov() * 5));
+function updateEpBtn() { const l = epList(); $('#bFindL').textContent = st.ep >= 0 && l[st.ep] ? `${l[st.ep].f}mm` : '아이피스'; $('#bFind').classList.toggle('on', st.ep >= 0); }
+$('#bFind').onclick = () => {
+  const l = epList(); if (!l.length) return;
+  if (st.ep < 0) { st.epPrevFov = st.fov; st.ep = 0; } else st.ep++;
+  if (st.ep >= l.length) { st.ep = -1; st.fov = st.epPrevFov; } else st.fov = trueFov(l[st.ep]) * 1.18;
+  bgKey = ''; updateEpBtn();
+};
 $('#bSet').onclick = () => { renderSet(); openSheet('shSet'); };
 $('#bTour').onclick = () => { renderTour(); openSheet('shTour'); };
 $('#gclose').onclick = () => { st.target = null; st.tourOn = false; };
 $('#gname').onclick = () => { if (st.target) showInfo(st.target, true); };
+$('#ghop').onclick = toggleHop;
 $('#gsync').onclick = () => { const o = st.target; if (!o) return;
   ask(`${dispName(o)}로 싱크`, '아이피스로 보면서 목표를 정확히 중앙에 맞춘 뒤 누르세요. 다음 목표부터 더 정확해져요.', '지금 시야 정중앙에 있어요', () => addSync(o)); };
 $('#sunOk').onclick = () => { st.sunOK = true; };
+
+// ---------- 뜨고 지는 시각 ----------
+const hhmm = ms => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const durTxt = ms => { const m = Math.round(ms / 60000); return `${Math.floor(m / 60)}시간 ${m % 60}분`; };
+const targetOf = o => o.kind === 'body' ? { body: o.body } : { j: o.kind === 'star' ? STARS[o.star].j : o.kind === 'dso' ? DSOS[o.dso].j : CONS[o.con].j };
+const h0Of = o => o.kind === 'body' ? (o.body === 'sun' ? -0.833 : o.body === 'moon' ? 0.125 : -0.567) : -0.567;
+function tonightWindow() { const now = new Date(simNow()), d = new Date(now); d.setHours(12, 0, 0, 0); if (now.getHours() < 6) d.setDate(d.getDate() - 1); return [d.getTime(), d.getTime() + 86400000]; }
+let tonightCache = null;
+function tonight() {
+  const [t0, t1] = tonightWindow(), key = [t0, st.lat.toFixed(2), st.lon.toFixed(2)].join();
+  if (tonightCache && tonightCache.key === key) return tonightCache;
+  const sunF = altitudeFn({ body: 'sun' }, st.lat, st.lon), moonF = altitudeFn({ body: 'moon' }, st.lat, st.lon);
+  const ev = h0 => { const c = crossings(sunF, h0, t0, t1); return { down: (c.find(e => !e.up) || {}).t, up: (c.find(e => e.up) || {}).t }; };
+  const r = { key, t0, t1, set: ev(-0.833), civ: ev(-6), nau: ev(-12), ast: ev(-18), moon: crossings(moonF, 0.125, t0, t1), sunF, moonF };
+  const mid = (r.ast.down && r.ast.up) ? (r.ast.down + r.ast.up) / 2 : t0 + 43200000, jd = Astro.jd(mid);
+  const ill = jdx => { const m = bodyPos('moon', jdx), s2 = bodyPos('sun', jdx); return (1 - V.dot(V.norm(m.equ), V.norm(s2.equ))) / 2; };
+  r.illum = ill(jd); r.waxing = ill(jd + 1) > r.illum;
+  // 달 없는 어두운 시간
+  if (r.ast.down && r.ast.up) { let dark = 0, from = null, to = null; for (let t = r.ast.down; t < r.ast.up; t += 300000) { if (moonF(t) < 0.125) { dark += 300000; if (from === null) from = t; to = t + 300000; } } r.dark = { ms: dark, from: from === null ? null : Math.max(from, r.ast.down), to: to === null ? null : Math.min(to, r.ast.up) }; if (r.dark.from !== null) r.dark.ms = Math.max(0, Math.min(dark, r.dark.to - r.dark.from)); }
+  tonightCache = r; return r;
+}
+function tonightHTML() {
+  const r = tonight(), d = new Date(r.t0), d2 = new Date(r.t1), date = `${d.getMonth() + 1}/${d.getDate()} 밤 → ${d2.getMonth() + 1}/${d2.getDate()} 새벽`;
+  const row = (k, v) => `<div class="tnr"><span>${k}</span><b class="num">${v || '—'}</b></div>`;
+  const moonEv = r.moon.map(e => `${e.up ? '뜸' : '짐'} ${hhmm(e.t)}`).join(' · ') || (r.moonF(r.t0) > 0 ? '밤새 떠 있음' : '오늘 밤 안 뜸');
+  // 12시 → 다음날 12시 막대: 낮/박명/밤 + 달 떠 있는 구간
+  const N = 96, seg = [];
+  for (let i = 0; i < N; i++) { const t = r.t0 + (i + 0.5) * 86400000 / N, a = r.sunF(t), m = r.moonF(t) > 0.125;
+    seg.push(`<i style="background:${a > -0.83 ? 'var(--tl-day)' : a > -6 ? 'var(--tl-civ)' : a > -12 ? 'var(--tl-nau)' : a > -18 ? 'var(--tl-ast)' : 'var(--tl-night)'}">${m ? '<u></u>' : ''}</i>`); }
+  const nowX = Math.max(0, Math.min(100, (simNow() - r.t0) / 864000));
+  return `<div class="tonight"><div class="tnh"><b>오늘 밤 하늘 · ${date}</b><span class="num">달 ${Math.round(r.illum * 100)}% ${r.waxing ? '차는 중' : '기우는 중'}</span></div>
+    <div class="tbar">${seg.join('')}<em style="left:${nowX}%"></em></div><div class="tlab num"><span>12시</span><span>18시</span><span>0시</span><span>6시</span><span>12시</span></div>
+    ${row('일몰 → 천문박명 끝 (진짜 어두워짐)', r.set.down && r.ast.down ? `${hhmm(r.set.down)} → ${hhmm(r.ast.down)}` : '')}
+    ${row('천문박명 시작 → 일출', r.ast.up && r.set.up ? `${hhmm(r.ast.up)} → ${hhmm(r.set.up)}` : '')}
+    ${row('달', moonEv)}
+    ${row('달 없는 어두운 시간', r.dark && r.dark.ms > 0 ? `${hhmm(r.dark.from)} ~ ${hhmm(r.dark.to)} (${durTxt(r.dark.ms)})` : '없음 (달빛 영향)')}
+    <div class="tleg"><span><i style="background:var(--tl-civ)"></i>시민박명</span><span><i style="background:var(--tl-nau)"></i>항해박명</span><span><i style="background:var(--tl-ast)"></i>천문박명</span><span><i style="background:var(--tl-night)"></i>밤</span><span><u></u>달</span></div></div>`;
+}
+// 천체 하루 고도 그래프 + 뜨고 지는 시각
+function riseSetInfo(o) {
+  const f = altitudeFn(targetOf(o), st.lat, st.lon), now = simNow(), h0 = h0Of(o);
+  const c = crossings(f, h0, now, now + 86400000, 10), rise = c.find(e => e.up), set = c.find(e => !e.up);
+  const cul = culmination(f, now, now + 86400000);
+  const rows = [];
+  if (!c.length) rows.push(['오늘', f(now) > h0 ? '하루 종일 떠 있어요 (지지 않아요)' : '오늘은 뜨지 않아요']);
+  else { if (rise) rows.push(['뜨는 시각', hhmm(rise.t)]); if (set) rows.push(['지는 시각', hhmm(set.t)]); }
+  rows.push(['가장 높을 때', `${hhmm(cul.t)} · 고도 ${fmt(cul.alt)}°`]);
+  // 그래프: 오늘 밤 창(12시~12시)
+  const r = tonight(), Wd = 300, Hd = 86, pts = [];
+  for (let i = 0; i <= 96; i++) { const t = r.t0 + i * 900000; pts.push(`${(i / 96 * Wd).toFixed(1)},${(Hd - Math.max(-10, Math.min(90, f(t))) / 90 * (Hd - 8) - 8 + 8).toFixed(1)}`); }
+  const xOf = t => ((t - r.t0) / 86400000 * Wd).toFixed(1);
+  const night = r.ast.down && r.ast.up ? `<rect x="${xOf(r.ast.down)}" y="0" width="${(xOf(r.ast.up) - xOf(r.ast.down)).toFixed(1)}" height="${Hd}" class="gn"/>` : '';
+  const nowX = (simNow() - r.t0) / 86400000 * Wd;
+  const g = `<svg class="altg" viewBox="0 0 ${Wd} ${Hd + 14}" preserveAspectRatio="none">${night}
+    <line x1="0" x2="${Wd}" y1="${Hd - 8 + 8 - 0}" y2="${Hd}" class="g0"/>${[30, 60].map(a => `<line x1="0" x2="${Wd}" y1="${(Hd - a / 90 * (Hd - 8)).toFixed(1)}" y2="${(Hd - a / 90 * (Hd - 8)).toFixed(1)}" class="gg"/><text x="2" y="${(Hd - a / 90 * (Hd - 8) - 2).toFixed(1)}" class="gt">${a}°</text>`).join('')}
+    <polyline points="${pts.join(' ')}" class="gl"/>${nowX >= 0 && nowX <= Wd ? `<line x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="0" y2="${Hd}" class="gnow"/>` : ''}
+    ${['12시', '18시', '0시', '6시', '12시'].map((t, i) => `<text x="${(i / 4 * Wd + (i === 0 ? 2 : i === 4 ? -22 : -10)).toFixed(1)}" y="${Hd + 12}" class="gt">${t}</text>`).join('')}</svg>`;
+  return { rows, graph: g };
+}
+
+// ---------- 목성 위성 ----------
+function jupiterMoonVecs() {
+  const jv = st.bodies.jupiter && st.bodies.jupiter.e, raw = st.bodyRaw && st.bodyRaw.jupiter; if (!jv || !raw) return null;
+  const ncp = M.mv(st.H, [0, 0, 1]), east = V.norm(V.cross(ncp, jv)), north = V.norm(V.cross(jv, east));
+  const rj = 71492 / (raw.dist * 1.496e8);   // 목성 반지름(라디안)
+  return { rj, list: jupiterMoons(Astro.jd(simNow())).map(m => ({ ...m, e: V.norm(V.add(jv, V.add(V.mul(east, -m.X * rj), V.mul(north, m.Y * rj)))) })) };
+}
+function jupiterDiagram() {
+  const ms = jupiterMoons(Astro.jd(simNow())), W2 = 300, cx = W2 / 2, k = W2 / 2 / 30;
+  const dots = ms.map((m, i) => { const x = cx + m.X * k, y = 26 - m.Y * k; const hide = m.behind && Math.abs(m.X) < 1;
+    return hide ? '' : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" class="jm"/><text x="${x.toFixed(1)}" y="${i % 2 ? 48 : 14}" class="gt" text-anchor="middle">${m.name}</text>`; }).join('');
+  return `<div class="isub" style="margin-top:4px">갈릴레이 위성 배치 (맨눈·파인더 기준, 왼쪽이 동쪽)</div>
+    <svg class="jdg" viewBox="0 0 ${W2} 54"><line x1="0" x2="${W2}" y1="26" y2="26" class="gg"/><circle cx="${cx}" cy="26" r="${k}" class="jp"/>${dots}</svg>
+    <div style="font-size:12px;color:var(--sub);margin:-4px 0 10px">천정미러로 보면 좌우가 뒤집혀 보여요. 가려진 위성은 목성 뒤에 있는 거예요.</div>`;
+}
 
 // ---------- 천체 정보 ----------
 const CON_KO = DATA.cons.map(c => c[2]);
@@ -1012,11 +1228,15 @@ function objInfo(o) {
     sub = o.en; desc = '별자리 중심 위치예요.';
   }
   if (pos) rows.unshift(['지금 위치', pos]);
-  return { title, sub, desc, rows };
+  let graph = '';
+  if (o.kind !== 'con') { const rs = riseSetInfo(o); rows.splice(1, 0, ...rs.rows); graph = rs.graph; }
+  let extra = '';
+  if (o.kind === 'body' && o.body === 'jupiter') extra = jupiterDiagram();
+  return { title, sub, desc, rows, graph, extra };
 }
 function infoHTML(inf) {
   return (inf.sub ? `<div class="isub">${esc(inf.sub)}</div>` : '') + (inf.desc ? `<p class="idesc">${esc(inf.desc)}</p>` : '') +
-    `<dl class="irows">${inf.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+    `<dl class="irows">${inf.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` + (inf.extra || '') + (inf.graph ? `<div class="isub" style="margin-top:4px">오늘 밤 고도 변화 (어두운 띠: 천문박명이 끝난 진짜 밤)</div>${inf.graph}` : '');
 }
 
 // ---------- 지도에서 천체 누르기 ----------
@@ -1050,7 +1270,7 @@ cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptr
   else if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, alt: st.manual.alt, az: st.manual.az }; });
 cv.addEventListener('pointermove', e => { if (!ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, [e.clientX, e.clientY]);
   if (pinch && ptrs.size >= 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (d > 10) setFov(pinch.fov * pinch.d / d); }
-  else if (drag && !usingSensor()) { const dpp = st.fov / Math.max(W, 1); let dx = e.clientX - drag.x; if (S.mirror) dx = -dx;
+  else if (drag && !usingSensor()) { const dpp = st.fov / Math.max(W, 1); let dx = e.clientX - drag.x; if (mirrorNow()) dx = -dx;
     const cosA = Math.max(0.2, Math.cos(drag.alt * D2R));
     st.manual = { alt: Math.max(-30, Math.min(90, drag.alt + (e.clientY - drag.y) * dpp)), az: Astro.norm360(drag.az - dx * dpp / cosA) }; } });
 const up = e => {
@@ -1075,5 +1295,5 @@ if (location.protocol !== 'https:' && !/^(localhost|127\.)/.test(location.hostna
 let framed = false; try { framed = window.top !== window.self; } catch (e) { framed = true; }
 if (framed) { $('#startNote').textContent = 'Claude 미리보기 안에서는 동작 센서와 GPS가 막혀 있어서 "센서 없이 둘러보기"만 돼요. 실제 관측은 GitHub Pages 주소로 여세요.'; $('#goSensor').hidden = true; }
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !framed) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__sp = { showInfo, draw: () => draw(), st, S, OBJS, BYID, setTarget, addSync, onOrient, computeSky, objENU, renderPreview };
+window.__sp = { showInfo, tonight, computeHop, hopSteps, jupiterMoonVecs, draw: () => draw(), st, S, OBJS, BYID, setTarget, addSync, onOrient, computeSky, objENU, renderPreview };
 }
