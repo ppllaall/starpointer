@@ -34,6 +34,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 #hud .l1{display:flex;justify-content:space-between;gap:8px;font-weight:650;font-size:16px}
 #hud .l2{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--sub);margin-top:2px}
 #hud .note{font-size:13px;color:var(--sub);margin-top:4px}
+.clock{font-size:13px;color:var(--acc);padding:6px 0;min-height:32px;font-weight:650}
+.clock.warn{color:var(--tgt)}
+#timePanel[hidden]{display:none}
+#timePanel .row2{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#timePanel .chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 #hud .note:empty{display:none}
 #bottom{display:flex;flex-direction:column;gap:8px}
 #guide[hidden]{display:none}
@@ -59,10 +64,17 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 <div id="ui">
   <div id="hud" class="panel">
     <div class="l1 num"><span id="pos">고도 –° · 방위 –°</span><span id="fovt">시야 40°</span></div>
+    <div class="l2"><button id="clockT" class="clock num">지금 --:--</button></div>
     <div class="l2"><span id="near"></span><span id="syncst">싱크 안 됨</span></div>
     <div class="note" id="note"></div>
   </div>
   <div id="bottom">
+    <div id="timePanel" class="panel" hidden>
+      <div style="display:flex;justify-content:space-between;align-items:center"><b>시간 흐름</b><button class="x" id="tpClose" aria-label="닫기">×</button></div>
+      <div class="row2" id="tpSpeeds"></div>
+      <div class="row2"><button class="chip" data-dt="-60">−1시간</button><button class="chip" data-dt="-10">−10분</button><button class="chip" data-dt="10">+10분</button><button class="chip" data-dt="60">+1시간</button><button class="chip" data-dt="1440">+1일</button></div>
+      <div class="row2"><button class="chip" id="tpNow" style="background:var(--ink);color:var(--bg)">지금으로 (실시간)</button></div>
+    </div>
     <div id="guide" class="panel" hidden>
       <div class="t"><span class="name" id="gname"></span><button class="x" id="gclose" aria-label="목표 해제">×</button></div>
       <div class="dir num" id="gdir"></div>

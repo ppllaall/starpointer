@@ -10,7 +10,9 @@ dsos=[[d['id'],d['ng'],d['en'],FIXNAME.get(d['id'],d['k']),d['t'],round(d['r'],3
 dsos+= [['NGC869','NGC 869·884','Double Cluster','이중성단 (h·χ 페르세우스)','산개성단',35.2,57.13,4.3,'60'],
         ['Cr399','Collinder 399',"Brocchi's Cluster",'옷걸이 성단','별무리',291.35,20.18,3.6,'60']]
 cons=[[c['id'],c['en'],c['k'],round(c['r'],2),round(c['d'],2),[[[round(p[0],2),round(p[1],2)] for p in seg] for seg in c['l']]] for c in C]
-data='const DATA='+json.dumps(dict(stars=stars,dsos=dsos,cons=cons),ensure_ascii=False,separators=(',',':'))+';'
+import base64
+mw='data:image/png;base64,'+base64.b64encode(open('/home/claude/web/mw.png','rb').read()).decode()
+data='const DATA='+json.dumps(dict(stars=stars,dsos=dsos,cons=cons,mw=mw),ensure_ascii=False,separators=(',',':'))+';'
 astro=open('src/astro.js').read(); app=open('src/app.js').read()
 html=open('src/template.html').read()
 for k,v in [('/*DATA*/',data),('/*ASTRO*/',astro),('/*APP*/',app)]:

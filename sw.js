@@ -1,5 +1,5 @@
 // 오프라인용 캐시. 화면(HTML)은 인터넷이 되면 항상 최신을 받고, 안 되면 저장본을 씀
-const CACHE = 'byeolgil-v13';
+const CACHE = 'byeolgil-v14';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(u => new Request(u, { cache: 'reload' })))));

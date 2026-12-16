@@ -1,5 +1,5 @@
 {
-const APP_VERSION = '12-16 v13 (톡톡 음 고정)';
+const APP_VERSION = '12-17 v14 (은하수·땅·시간 흐름)';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -51,17 +51,22 @@ function objENU(o) {
   return null;
 }
 
+// ---------- 시간: 실시간 또는 빨리 감기 ----------
+const clock = { real: Date.now(), sim: Date.now(), speed: 1 };
+const simNow = () => clock.sim + (Date.now() - clock.real) * clock.speed;
+const setClock = (sim, speed) => { clock.sim = sim; clock.real = Date.now(); clock.speed = speed; st.bodyT = 0; computeSky(); };
+const isLive = () => clock.speed === 1 && Math.abs(simNow() - Date.now()) < 60000;
 function computeSky() {
   if (S.manual) { st.lat = S.lat; st.lon = S.lon; st.locSrc = '수동 입력'; }
   else if (st.gps) { st.lat = st.gps.lat; st.lon = st.gps.lon; st.locSrc = 'GPS'; }
   else { st.lat = S.lat; st.lon = S.lon; st.locSrc = 'GPS 대기 중 · 수동값'; }
-  const now = Date.now(), jd = Astro.jd(now);
+  const now = simNow(), jd = Astro.jd(now);
   st.H = Astro.equToENU(Astro.norm360(Astro.gmst(jd) + st.lon), st.lat);
   st.J2E = M.mm(st.H, Astro.precession(jd));
   for (const s of STARS) s.e = Astro.refract(M.mv(st.J2E, s.j));
   for (const d of DSOS) d.e = Astro.refract(M.mv(st.J2E, d.j));
   for (const c of CONS) { c.e = M.mv(st.J2E, c.j); for (const seg of c.segs) for (const p of seg) p.e = Astro.refract(M.mv(st.J2E, p.j)); }
-  if (now - st.bodyT > 10000 || !st.bodies.sun || st.bodyLat !== st.lat) {
+  if (Math.abs(now - st.bodyT) > 10000 || !st.bodies.sun || st.bodyLat !== st.lat) {
     st.bodyRaw = {};
     for (const b of BODIES) st.bodyRaw[b.id] = bodyPos(b.id, jd);
     st.bodyT = now; st.bodyLat = st.lat;
@@ -288,6 +293,7 @@ function proximitySound(sep, half, alt) {
 }
 // ---------- 싱크 ----------
 function addSync(o) {
+  if (!isLive()) { ask('싱크할 수 없어요', '시간 이동 중에는 싱크할 수 없어요. 시간 패널에서 \'지금\'으로 돌아온 뒤 해주세요.', '확인', () => {}); return true; }
   const s = objENU(o); if (!s || !st.R) return false;
   st.syncs.push({ R: st.R.map(r => r.slice()), s: s.slice(), name: o.ko || o.en || o.id });
   if (st.syncs.length > 4) st.syncs.shift();
@@ -317,6 +323,87 @@ function makeProj(center, fov, w, h) {
   };
 }
 
+// ---------- 하늘 배경: 시간대별 하늘색 + 은하수 + 지평선 아래 땅 ----------
+let MW = null, MWW = 0, MWH = 0;
+{ const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+    const g = c.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data;
+    MW = new Uint8Array(c.width * c.height); for (let i = 0; i < MW.length; i++) MW[i] = d[i * 4]; MWW = c.width; MWH = c.height; bgKey = ''; };
+  im.src = DATA.mw; }
+// 지평선 산 실루엣 높이(도)
+const ridge = az => { const a = az * D2R; return Math.max(0.15, 0.85 + 0.5 * Math.sin(3 * a + 0.7) + 0.33 * Math.sin(7 * a + 2.1) + 0.2 * Math.sin(13 * a + 0.3) + 0.1 * Math.sin(29 * a + 1.3)); };
+const hidden = e => e[2] < 0.04 && Math.asin(e[2]) * R2D < ridge(Astro.norm360(Math.atan2(e[0], e[1]) * R2D));
+const lerp = (a, b, t) => a + (b - a) * t;
+const SKY = [ // [태양고도, 천정색, 지평선색]
+  [-90, [3, 6, 14], [14, 19, 34]], [-18, [3, 6, 14], [14, 19, 34]], [-12, [8, 15, 36], [42, 46, 72]],
+  [-6, [16, 32, 74], [100, 86, 116]], [0, [42, 84, 152], [215, 146, 112]], [6, [62, 122, 210], [172, 206, 240]], [90, [62, 122, 210], [172, 206, 240]]];
+function skyPalette(sunAlt) {
+  let i = 0; while (i < SKY.length - 2 && sunAlt > SKY[i + 1][0]) i++;
+  const [a0, z0, h0] = SKY[i], [a1, z1, h1] = SKY[i + 1], t = Math.max(0, Math.min(1, (sunAlt - a0) / (a1 - a0)));
+  return { zen: z0.map((v, k) => lerp(v, z1[k], t)), hor: h0.map((v, k) => lerp(v, h1[k], t)) };
+}
+const bgCv = document.createElement('canvas'), bgCtx = bgCv.getContext('2d');
+let bgKey = '', bgImg = null, bgTime = 0;
+function drawBackground(pr) {
+  const bw = Math.ceil(W / 4), bh = Math.ceil(Hh / 4);
+  const key = [bw, bh, pr.c.map(v => v.toFixed(4)).join(), st.fov.toFixed(2), S.red, S.mirror, MW ? 1 : 0].join('|');
+  const now = performance.now();
+  if (key !== bgKey || now - bgTime > (clock.speed === 1 ? 3000 : 120)) {
+    bgKey = key; bgTime = now;
+    if (bgCv.width !== bw || bgCv.height !== bh) { bgCv.width = bw; bgCv.height = bh; bgImg = null; }
+    bgImg = bgImg || bgCtx.createImageData(bw, bh);
+    const px = bgImg.data, sunE = st.bodies.sun ? st.bodies.sun.e : [0, 0, -1], sunAlt = Math.asin(sunE[2]) * R2D;
+    const pal = skyPalette(sunAlt), glow = Math.max(0, 1 - Math.abs(sunAlt + 2) / 10) * 0.7;
+    const moonE = st.bodies.moon ? st.bodies.moon.e : [0, 0, -1], moonUp = moonE[2] > 0 ? Math.min(1, moonE[2] * 3) * (st.moonIllum || 0) : 0;
+    const mwK = Math.max(0, Math.min(1, (-sunAlt - 10) / 8)) * (1 - 0.65 * moonUp) * 0.42;
+    const J = st.J2E, mir = S.mirror ? -1 : 1, C = pr.c, R = pr.r, U = pr.u, sx = W / bw, sy = Hh / bh;
+    const gnd = sunAlt > 0 ? [38, 50, 34] : sunAlt > -12 ? [20 + sunAlt, 26 + sunAlt, 20 + sunAlt] : [9, 12, 10];
+    let o = 0;
+    for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++, o += 4) {
+      const X = mir * ((i + 0.5) * sx - pr.cx) / pr.scale, Y = (pr.cy - (j + 0.5) * sy) / pr.scale, rho = Math.hypot(X, Y);
+      let d;
+      if (rho < 1e-9) d = C; else { const c = 2 * Math.atan(rho / 2), cs = Math.cos(c), sn = Math.sin(c) / rho;
+        d = [cs * C[0] + sn * (X * R[0] + Y * U[0]), cs * C[1] + sn * (X * R[1] + Y * U[1]), cs * C[2] + sn * (X * R[2] + Y * U[2])]; }
+      const alt = Math.asin(Math.max(-1, Math.min(1, d[2]))) * R2D;
+      let r, g, b;
+      const rg = alt < 2.2 ? ridge(Astro.norm360(Math.atan2(d[0], d[1]) * R2D)) : 0;
+      if (alt < rg) {   // 땅
+        const k = Math.max(0.35, 1 - (rg - alt) / 25); r = gnd[0] * k; g = gnd[1] * k; b = gnd[2] * k;
+      } else {
+        const f = Math.exp(-Math.max(0, alt) / 14);
+        r = lerp(pal.zen[0], pal.hor[0], f); g = lerp(pal.zen[1], pal.hor[1], f); b = lerp(pal.zen[2], pal.hor[2], f);
+        if (glow > 0) { const cosA = d[0] * sunE[0] + d[1] * sunE[1] + d[2] * sunE[2], gl = glow * Math.exp(-(1 - cosA) * 4) * (0.4 + f);
+          r += 255 * gl * 0.55; g += 160 * gl * 0.55; b += 90 * gl * 0.55; }
+        if (MW && mwK > 0 && alt > 0) {
+          const jx = J[0][0] * d[0] + J[1][0] * d[1] + J[2][0] * d[2], jy = J[0][1] * d[0] + J[1][1] * d[1] + J[2][1] * d[2], jz = J[0][2] * d[0] + J[1][2] * d[1] + J[2][2] * d[2];
+          const ra = Astro.norm360(Math.atan2(jy, jx) * R2D), dec = Math.asin(Math.max(-1, Math.min(1, jz))) * R2D;
+          const lum = MW[Math.min(MWH - 1, ((90 - dec) / 180 * MWH) | 0) * MWW + Math.min(MWW - 1, (ra / 360 * MWW) | 0)] / 255;
+          const ext = Math.pow(Math.min(1, alt / 20), 0.7), m = lum * mwK * ext * 255;
+          r += m * 0.78; g += m * 0.82; b += m * 0.95;
+        }
+      }
+      if (S.red) { const L = (0.3 * r + 0.59 * g + 0.11 * b) * 0.9; r = L; g = L * 0.1; b = L * 0.07; }
+      px[o] = r; px[o + 1] = g; px[o + 2] = b; px[o + 3] = 255;
+    }
+    bgCtx.putImageData(bgImg, 0, 0);
+  }
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bgCv, 0, 0, W, Hh);
+}
+
+// 달 위상 그리기: 태양 쪽이 밝게
+function drawMoon(pr, q, r, P) {
+  const m = st.bodies.moon.e, s = st.bodies.sun.e, cosE = V.dot(V.norm(m), V.norm(s)), k = (1 - cosE) / 2;
+  st.moonIllum = k;
+  const step = V.norm(V.add(m, V.mul(V.sub(s, V.mul(m, V.dot(s, m))), 0.02))), q2 = pr.p(step);
+  const th = q2 ? Math.atan2(q2[1] - q[1], q2[0] - q[0]) : 0;
+  ctx.save(); ctx.translate(q[0], q[1]); ctx.rotate(th);
+  ctx.fillStyle = S.red ? 'rgba(60,8,6,.9)' : 'rgba(60,62,70,.9)'; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+  ctx.fillStyle = S.red ? P.sub : '#e8e6dc'; ctx.beginPath();
+  ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
+  ctx.ellipse(0, 0, Math.max(0.01, r * Math.abs(1 - 2 * k)), r, 0, Math.PI / 2, -Math.PI / 2, k < 0.5);
+  ctx.fill(); ctx.restore();
+}
+
 // ---------- 그리기 ----------
 const cv = $('#sky'), ctx = cv.getContext('2d');
 let W = 0, Hh = 0, DPR = 1;
@@ -343,32 +430,23 @@ const onScr = (p, m = 0) => p && p[0] >= -m && p[1] >= -m && p[0] <= W + m && p[
 function draw() {
   const P = pal(), C = center(), pr = makeProj(C, st.fov, W, Hh);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.fillStyle = P.bg; ctx.fillRect(0, 0, W, Hh);
+  drawBackground(pr);
   ctx.textBaseline = 'middle';
-  // 지평선
-  ctx.strokeStyle = P.hor; ctx.lineWidth = 1.5; ctx.beginPath();
-  let last = null;
-  for (let az = 0; az <= 360; az += 1) {
-    const q = pr.p(Astro.enu(0, az));
-    if (q && last && Math.abs(q[0] - last[0]) + Math.abs(q[1] - last[1]) < W * 0.5) ctx.lineTo(q[0], q[1]); else if (q) ctx.moveTo(q[0], q[1]);
-    last = q;
-  }
-  ctx.stroke();
-  ctx.font = '700 13px -apple-system,sans-serif'; ctx.fillStyle = P.hor; ctx.textAlign = 'center';
-  COMPASS.forEach((n, i) => { const q = pr.p(Astro.enu(0, i * 45)); if (onScr(q)) ctx.fillText(n, q[0], q[1] + 14); });
+  const sunAltNow = st.bodies.sun ? Math.asin(st.bodies.sun.e[2]) * R2D : -90;
+  const starFade = sunAltNow > -3 ? 0.3 : sunAltNow > -12 ? lerp(1, 0.3, (sunAltNow + 12) / 9) : 1;
   // 별자리 선
   if (S.cons) {
     ctx.strokeStyle = P.con; ctx.lineWidth = 1; ctx.beginPath();
     for (const c of CONS) for (const seg of c.segs) {
       let prev = null;
-      for (const pt of seg) { const q = pr.p(pt.e);
+      for (const pt of seg) { const q = pt.e[2] > -0.01 ? pr.p(pt.e) : null;
         if (prev && q && Math.abs(prev[0] - q[0]) + Math.abs(prev[1] - q[1]) < W) { ctx.moveTo(prev[0], prev[1]); ctx.lineTo(q[0], q[1]); }
         prev = q; }
     }
     ctx.stroke();
     if (S.labels && st.fov > 15) {
       ctx.font = '12px -apple-system,sans-serif'; ctx.fillStyle = P.con; ctx.textAlign = 'center';
-      for (const c of CONS) { const q = pr.p(c.e); if (onScr(q)) ctx.fillText(c.ko, q[0], q[1]); }
+      for (const c of CONS) { if (c.e[2] < 0.03) continue; const q = pr.p(c.e); if (onScr(q)) ctx.fillText(c.ko, q[0], q[1]); }
     }
   }
   // 별
@@ -378,27 +456,32 @@ function draw() {
   ctx.font = '12px -apple-system,sans-serif'; ctx.textAlign = 'left';
   for (const s of STARS) {
     if (s.mag > lim) break;
-    const q = pr.p(s.e); if (!onScr(q, 4)) continue;
+    const q = pr.p(s.e); if (!onScr(q, 4) || hidden(s.e)) continue;
     const r = Math.max(0.7, Math.min(6, (lim + 1.2 - s.mag) * 0.75));
-    const b = 0.45 + 0.55 * Math.max(0, Math.min(1, (lim - s.mag) / 4));
+    const b = (0.45 + 0.55 * Math.max(0, Math.min(1, (lim - s.mag) / 4))) * starFade;
+    if (s.mag < 1.2) { const gr = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], r * 4.5);
+      gr.addColorStop(0, starColor(s.bv, 0.35 * b, P)); gr.addColorStop(1, starColor(s.bv, 0, P));
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(q[0], q[1], r * 4.5, 0, 7); ctx.fill(); }
     ctx.fillStyle = starColor(s.bv, b, P); ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, 7); ctx.fill();
     if (S.labels && s.label && s.mag <= labLim && labels < 45) { ctx.fillStyle = P.sub; ctx.fillText(s.label, q[0] + r + 3, q[1]); labels++; }
   }
   // 메시에
   if (st.fov <= 100) {
     ctx.strokeStyle = P.acc; ctx.fillStyle = P.acc; ctx.lineWidth = 1; ctx.font = '11px -apple-system,sans-serif';
-    for (const d of DSOS) { const q = pr.p(d.e); if (!onScr(q)) continue;
-      ctx.beginPath(); ctx.ellipse(q[0], q[1], 5, 4, 0, 0, 7); ctx.stroke(); if (S.labels) ctx.fillText(/^M\d/.test(d.id) ? d.id : (d.id === 'NGC869' ? '이중성단' : '옷걸이'), q[0] + 7, q[1]); }
+    for (const d of DSOS) { const q = pr.p(d.e); if (!onScr(q) || hidden(d.e)) continue;
+      ctx.beginPath(); ctx.ellipse(q[0], q[1], 5, 4, 0, 0, 7); ctx.stroke(); if (S.labels && st.fov <= 60) ctx.fillText(/^M\d/.test(d.id) ? d.id : (d.id === 'NGC869' ? '이중성단' : '옷걸이'), q[0] + 7, q[1]); }
   }
   // 태양계
   ctx.font = '600 13px -apple-system,sans-serif';
   for (const b of BODIES) {
-    const bp = st.bodies[b.id]; if (!bp) continue; const q = pr.p(bp.e); if (!onScr(q, 10)) continue;
+    const bp = st.bodies[b.id]; if (!bp) continue; const q = pr.p(bp.e); if (!onScr(q, 10) || hidden(bp.e)) continue;
     const r = (b.id === 'sun' || b.id === 'moon') ? Math.max(6, pr.rad(0.26)) : 4.5;
-    ctx.fillStyle = b.id === 'sun' ? (S.red ? P.ink : '#ffd23a') : b.id === 'moon' ? (S.red ? P.sub : '#d9dde6') : P.tgt;
-    ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, 7); ctx.fill();
+    if (b.id === 'moon') drawMoon(pr, q, r, P);
+    else { ctx.fillStyle = b.id === 'sun' ? (S.red ? P.ink : '#ffd23a') : P.tgt; ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, 7); ctx.fill(); }
     ctx.fillStyle = P.tgt; ctx.fillText(b.ko, q[0] + r + 4, q[1]);
   }
+  ctx.font = '700 13px -apple-system,sans-serif'; ctx.fillStyle = S.red ? P.sub : 'rgba(230,235,250,.75)'; ctx.textAlign = 'center';
+  COMPASS.forEach((n, i) => { const q = pr.p(Astro.enu(-3, i * 45)); if (onScr(q)) ctx.fillText(n, q[0], q[1]); });
   // 아이피스 원 + 십자선
   ctx.strokeStyle = P.ink; ctx.fillStyle = P.ink; ctx.lineWidth = 1.2; ctx.textAlign = 'center'; ctx.font = '11px -apple-system,sans-serif';
   ctx.textBaseline = 'bottom';
@@ -445,6 +528,7 @@ function updateHUD() {
   setText($('#near'), best ? `${best[1]} 근처 (${fmt(best[0])}°)` : '');
   setText($('#syncst'), !st.syncs.length ? '싱크 안 됨' : st.sol.rms != null ? `싱크 ${st.syncs.length}회 · 오차 ${fmt(st.sol.rms, 2)}°` : `싱크 ${st.syncs.length}회`);
   let note = noteMsg;
+  if (!note && !isLive()) note = '시간 이동 중이에요 — 실제 하늘과 달라요. 관측할 땐 시간 패널에서 \'지금\'을 누르세요';
   if (!note) {
     if (!st.sensorOn) note = '둘러보기 모드: 드래그로 이동, 두 손가락으로 확대';
     else if (!usingSensor()) note = '센서 신호 없음 — HTTPS 주소인지, 동작 권한을 허용했는지 확인하세요';
@@ -482,7 +566,19 @@ function updateHUD() {
   $('#sun').hidden = !(sun && !st.sunOK && Astro.altAz(sun).alt > -1 && V.angle(C, sun) < 15 && (usingSensor() || st.target));
 }
 
-function loop() { draw(); updateHUD(); requestAnimationFrame(loop); }
+let lastSky = 0;
+function loop() {
+  const t = performance.now();
+  if (t - lastSky > (clock.speed === 1 ? 200 : 33)) { computeSky(); lastSky = t; }
+  draw(); updateHUD(); updateClock(); requestAnimationFrame(loop);
+}
+function updateClock() {
+  const d = new Date(simNow()), hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+  const live = isLive(), diffH = (simNow() - Date.now()) / 3600000;
+  const md = `${d.getMonth() + 1}/${d.getDate()}`;
+  setText($('#clockT'), live ? `지금 ${hh}:${mm}` : `${md} ${hh}:${mm}${clock.speed !== 1 ? ` · ${clock.speed === 0 ? '정지' : clock.speed + '배속'}` : ''}${Math.abs(diffH) >= 0.02 ? ` (${diffH > 0 ? '+' : ''}${fmt(diffH)}시간)` : ''}`);
+  $('#clockT').classList.toggle('warn', !live);
+}
 
 // ---------- 모달 ----------
 function ask(title, body, ok, onOk) {
@@ -713,6 +809,19 @@ $('#tNext').onclick = () => {
     ask('투어 끝!', `오늘 추천 대상 ${n}개를 봤어요.`, '확인', () => {}); }
 };
 
+// ---------- 시간 패널 ----------
+const SPEEDS = [[0, '정지'], [1, '실시간'], [60, '60배'], [600, '600배'], [3600, '3600배']];
+function renderTime() {
+  $('#tpSpeeds').innerHTML = SPEEDS.map(([v, n]) => `<button class="chip" data-sp="${v}" aria-pressed="${clock.speed === v}">${n}</button>`).join('');
+}
+$('#clockT').onclick = () => { renderTime(); $('#timePanel').hidden = !$('#timePanel').hidden; };
+$('#tpSpeeds').onclick = e => { const b = e.target.closest('[data-sp]'); if (!b) return; setClock(simNow(), +b.dataset.sp); renderTime(); };
+$('#timePanel').addEventListener('click', e => {
+  const b = e.target.closest('[data-dt]'); if (b) { setClock(simNow() + (+b.dataset.dt) * 60000, clock.speed); renderTime(); }
+  if (e.target.id === 'tpNow') { setClock(Date.now(), 1); renderTime(); }
+  if (e.target.id === 'tpClose') $('#timePanel').hidden = true;
+});
+
 // ---------- 버튼 ----------
 const setFov = v => { st.fov = Math.max(0.5, Math.min(140, v)); };
 $('#bSearch').onclick = () => { $('#q').value = ''; filt = 'tonight'; renderSearch(); openSheet('shSearch'); };
@@ -744,7 +853,6 @@ document.addEventListener('gesturestart', e => e.preventDefault());
 // ---------- 시작 ----------
 document.body.classList.toggle('red', S.red);
 computeSky();
-setInterval(computeSky, 1000);
 requestAnimationFrame(loop);
 const begin = () => { $('#start').hidden = true; startGPS(); keepAwake();
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
