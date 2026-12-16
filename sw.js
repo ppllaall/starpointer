@@ -1,5 +1,5 @@
 // 오프라인용 캐시: 한 번 열면 인터넷 없이도 동작
-const CACHE = 'byeolgil-v3';
+const CACHE = 'byeolgil-v4';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
